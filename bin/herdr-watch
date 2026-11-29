@@ -71,6 +71,21 @@ OPTION_PATTERNS = (
     (re.compile(r"cancel|^no$", re.I), "no"),
 )
 
+FOOTER_PATTERNS = (
+    re.compile(r"shortcuts", re.I),
+    re.compile(r"esc to cancel", re.I),
+    re.compile(r"press up", re.I),
+    re.compile(r"navigate", re.I),
+    re.compile(r"ctrl\+", re.I),
+    re.compile(r"waiting for task", re.I),
+    re.compile(r"thinking\.\.\.", re.I),
+)
+
+
+def is_footer_line(line: str) -> bool:
+    s = line.strip()
+    return any(p.search(s) for p in FOOTER_PATTERNS)
+
 
 def log(msg: str) -> None:
     print(f"herdr-watch: {msg}", file=sys.stderr, flush=True)
@@ -145,6 +160,45 @@ def agent_list(path: str) -> list[dict]:
     if "error" in out:
         raise RuntimeError(f"agent.list failed: {out['error']}")
     return out.get("result", {}).get("agents", [])
+
+
+def agent_get(path: str, pane_id: str, is_replay: bool = False) -> dict | None:
+    """Fetch structured agent status directly from Herdr API via agent.get.
+    HERDR_WATCH_API_FIXTURE injects API response for testing without a socket.
+    Returns agent dict or None if unavailable/offline.
+    """
+    fixture = os.environ.get("HERDR_WATCH_API_FIXTURE", "")
+    if fixture and os.path.exists(fixture):
+        try:
+            with open(fixture, encoding="utf-8") as fh:
+                data = json.load(fh)
+                if isinstance(data, dict):
+                    res = data.get("result", {})
+                    return res.get("agent") or data.get("agent") or data
+        except Exception:
+            pass
+
+    # When replaying events, do not reach out to the live server socket
+    if is_replay:
+        return None
+
+    if not path:
+        return None
+    expanded = os.path.expanduser(path)
+    if not os.path.exists(expanded):
+        return None
+
+    try:
+        rpc = Rpc(expanded, timeout=3.0)
+        try:
+            out = rpc.call(f"get-{pane_id}", "agent.get", {"target": pane_id})
+            if "error" not in out:
+                return out.get("result", {}).get("agent")
+        finally:
+            rpc.close()
+    except Exception:
+        pass
+    return None
 
 
 def _read_once(path: str, pane_id: str, source: str, lines: int) -> str:
@@ -243,8 +297,12 @@ def blocked_reason(path: str, pane_id: str, lines: int = REASON_LINES) -> str:
     if options:
         parts.append("opts: " + " ".join(options))
     if not parts:
-        tail = [ln.strip() for ln in raw if ln.strip()][-3:]
-        parts.append(_shorten(" | ".join(tail), 240) or "reason unavailable (empty capture)")
+        non_footer = [ln.strip() for ln in raw if ln.strip() and not is_footer_line(ln)]
+        tail = non_footer[-3:] if non_footer else []
+        if tail:
+            parts.append(_shorten(" | ".join(tail), 240))
+        else:
+            parts.append("reason unavailable (no dialog captured)")
     return " | ".join(parts)
 
 
@@ -278,7 +336,10 @@ def should_notify(pane_id: str, state: str, prev: str | None, reason: str,
     if state == "idle" and prev != "working":
         # A pane that was already idle at startup, or that stays idle, is not news.
         return False
-    key = f"{pane_id}|{state}|{reason}"
+    if prev is not None and prev == state:
+        # Notice hanya dikirim saat status berubah; tidak diulang bila status tetap sama.
+        return False
+    key = f"{pane_id}|{state}"
     now = time.monotonic()
     with LOCK:
         last = LAST_NOTIFY.get(key)
@@ -328,13 +389,27 @@ def save_state(disabled: bool) -> None:
 
 def handle_event(panel: dict, args, notify_states: set[str]) -> None:
     pane_id = panel.get("pane_id") or ""
-    state = (panel.get("agent_status") or "").lower()
+    event_state = (panel.get("agent_status") or "").lower()
     agent = panel.get("agent") or "?"
-    if not pane_id or not state:
+    if not pane_id:
         return
     if pane_id in args.exclude or pane_id == args.orc_pane:
         return
     if args.include and pane_id not in args.include:
+        return
+
+    # Sumber kebenaran: status terstruktur dari API herdr (agent.get), bukan teks layar.
+    # Jika API tersedia, status dari API yang menang.
+    api_info = agent_get(args.socket, pane_id, is_replay=bool(args.replay_file))
+    if api_info and isinstance(api_info, dict):
+        api_state = (api_info.get("agent_status") or "").lower()
+        state = api_state if api_state else event_state
+        if api_info.get("agent"):
+            agent = api_info.get("agent")
+    else:
+        state = event_state
+
+    if not state:
         return
 
     with LOCK:
@@ -343,16 +418,22 @@ def handle_event(panel: dict, args, notify_states: set[str]) -> None:
     emit(f"{time.strftime('%H:%M:%S')} {pane_id} {state} {agent}")
     save_state(args.no_state)
 
+    # Penahan: Jika pane masih berstatus working / aktif bekerja, dilarang mengirim notice
+    if state == "working":
+        return
+
+    # Aturan transisi: notice hanya dikirim saat status berubah; tidak diulang bila status tetap sama
+    if prev is not None and prev == state:
+        return
+
     reason = ""
     if state == "blocked":
         reason = blocked_reason(args.socket, pane_id, args.reason_lines)
     elif state == "done":
-        try:
-            tail = [ln.strip() for ln in
-                    read_pane(args.socket, pane_id, 12).splitlines() if ln.strip()]
-            reason = _shorten(tail[-1], 160) if tail else ""
-        except Exception:  # noqa: BLE001 - the notice matters more than the tail
-            reason = ""
+        # Jangan membuat notice berisi cetakan footer layar.
+        # Bila tidak ada isi yang layak, biarkan kosong agar dikirim satu baris status saja (turn ended).
+        reason = ""
+
     if not should_notify(pane_id, state, prev, reason, notify_states, args.debounce):
         return
     if not args.print_only:

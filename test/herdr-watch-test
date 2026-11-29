@@ -51,7 +51,7 @@ run_watch() { # $1 = replay file, rest = extra args
 
 reset_log() { : >"$TMP/notice.log"; }
 
-printf '1..9\n'
+printf '1..12\n'
 
 # 1. a blocked pane produces exactly one notice
 reset_log
@@ -134,6 +134,46 @@ if grep -q 'reason unavailable (capture failed' "$TMP/notice.log"; then
 	ok "an unreadable pane still produces a notice, saying the reason is unavailable"
 else
 	not_ok "an unreadable pane still produces a notice" "$(cat "$TMP/notice.log")"
+fi
+
+# 10. status JSON "working" sementara layar menampilkan footer "esc to cancel" menghasilkan TIDAK ada notice
+reset_log
+cat >"$TMP/screen-footer-working.txt" <<'EOF'
+[task-1178] Running container compilation in background...
+Waiting for task-1178
+? for shortcuts auto - Gemini 3.8 Flash
+esc to cancel
+Press up to edit queued messages
+EOF
+printf '{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"working"}}\n' >"$TMP/events-working.jsonl"
+READ_FIXTURE="$TMP/screen-footer-working.txt" run_watch "$TMP/events-working.jsonl"
+if [ ! -s "$TMP/notice.log" ]; then
+	ok "status JSON working dengan footer esc to cancel tidak menghasilkan notice"
+else
+	not_ok "status JSON working tidak boleh menghasilkan notice" "$(cat "$TMP/notice.log")"
+fi
+
+# 11. sumber kebenaran API: jika API berstatus working, event done ditolak dan tidak menghasilkan notice
+reset_log
+cat >"$TMP/api-status-working.json" <<'EOF'
+{"agent":{"pane_id":"wG:p2K","agent":"agy","agent_status":"working"}}
+EOF
+printf '{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"done"}}\n' >"$TMP/events-done-fake.jsonl"
+HERDR_WATCH_API_FIXTURE="$TMP/api-status-working.json" READ_FIXTURE="$TMP/screen-footer-working.txt" run_watch "$TMP/events-done-fake.jsonl"
+if [ ! -s "$TMP/notice.log" ]; then
+	ok "API berstatus working mengalahkan event done (API menang, tidak ada notice palsu)"
+else
+	not_ok "API berstatus working harus membatalkan notice done palsu" "$(cat "$TMP/notice.log")"
+fi
+
+# 12. notice status done valid tidak memuat cetakan footer layar (esc to cancel / shortcuts)
+reset_log
+printf '{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"working"}}\n{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"done"}}\n' >"$TMP/events-real-done.jsonl"
+READ_FIXTURE="$TMP/screen-footer-working.txt" run_watch "$TMP/events-real-done.jsonl"
+if grep -q 'DONE' "$TMP/notice.log" && ! grep -E -q 'esc to cancel|shortcuts|Press up' "$TMP/notice.log"; then
+	ok "notice done valid tidak mencetak teks footer layar"
+else
+	not_ok "notice done tidak boleh memuat footer layar" "$(cat "$TMP/notice.log")"
 fi
 
 # A non-blocking usability check: the CLI must document itself.
