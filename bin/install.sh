@@ -17,7 +17,7 @@ if command -v getent >/dev/null 2>&1; then
 fi
 
 PREFIX="${PREFIX:-$USER_HOME/.local}"
-BIN_DIR="$PREFIX/bin"
+BIN_DIR="${BIN_DIR:-$PREFIX/bin}"
 
 if [ -n "${SYSTEMD_USER_DIR:-}" ]; then
     SYSTEMD_DIR="$SYSTEMD_USER_DIR"
@@ -88,9 +88,15 @@ install_symlink() {
         fi
     elif [ -e "$dest" ]; then
         if [ "$FORCE" -eq 1 ]; then
+            local ts_bak
+            ts_bak="$(date +"%Y%m%d-%H%M%S")"
+            local bak_path="${dest}.bak-${ts_bak}"
             if [ "$DRY_RUN" -eq 1 ]; then
-                echo "[DRY-RUN] Would overwrite foreign file (force): $dest -> $src"
+                echo "[DRY-RUN] Would backup foreign file to: $bak_path"
+                echo "[DRY-RUN] Would replace foreign file with symlink (force): $dest -> $src"
             else
+                cp -a "$dest" "$bak_path"
+                echo "[BACKUP] Foreign file backed up to: $bak_path"
                 rm -f "$dest"
                 ln -s "$src" "$dest"
                 echo "[OVERWRITTEN] Foreign file replaced with symlink (force): $dest -> $src"
