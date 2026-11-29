@@ -1,0 +1,23 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=herdr-watch — wake the Orc when a pane blocks, finishes, or goes idle
+Documentation=file:%h/project/herdr-orc-bridge/README-watch.md
+# Needs a running herdr server. It is not started by this unit: the socket is
+# the dependency, and the watcher reconnects on its own when it comes back.
+After=default.target
+
+[Service]
+Type=simple
+# herdr binary and orc-notice both live in ~/.local/bin; systemd user units get a
+# minimal PATH, so set it explicitly instead of hoping.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HERDR_SOCKET_PATH=%h/.config/herdr/herdr.sock
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle
+Restart=always
+RestartSec=2
+# A herdr restart closes the socket; the watcher logs and reconnects, so a
+# restart storm must not be mistaken for a fatal error.
+
+[Install]
+WantedBy=default.target

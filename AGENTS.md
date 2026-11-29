@@ -1,0 +1,76 @@
+# DOX Framework — herdr-orc-bridge Protocol Contract
+
+Dokumen ini adalah kontrak kerja yang **WAJIB** dibaca dan dipatuhi oleh seluruh agen AI di setiap pane Herdr sebelum memulai tugas apa pun.
+
+## 1. Identitas & Peran Orc
+
+- **Siapa Orc**: Orc adalah koordinator kampanye, reviewer arsitektur, dan satu-satunya pemegang wewenang lifecycle (keputusan arsitektur, penutupan sbeads/task, serta `git commit` dan `git push`).
+- **Target Herdr**: Orc memiliki nama stabil `orc` di Herdr (`herdr agent get orc`, jenis agen `pi`). Nomor pane fisik (seperti `wG:p1`) dan nama workspace bersifat **sementara** dan dapat berubah antar sesi.
+- **Larangan Hardcode & Cache**: Dilarang meng-hardcode pane ID Orc atau menyimpan hasil resolusi ke file cache. Seluruh komunikasi wajib menggunakan `bin/orcmail` agar resolusi dilakukan secara dinamis pada setiap pemanggilan.
+
+## 2. Aturan Bootstrap Wajib (Tindakan Pertama)
+
+Tindakan **PERTAMA** yang wajib dieksekusi oleh setiap agen pada setiap order adalah menjalankan:
+
+```bash
+/home/djs/project/herdr-orc-bridge/bin/orcmail doctor
+```
+
+- **Vonis Kesiapan**: Perintah ini mengeluarkan baris vonis tunggal yang stabil: `ORCMAIL SIAP` (exit code 0) atau `ORCMAIL TIDAK SIAP: <alasan>` (exit code 2).
+- **Gerbang Eksekusi**: `orcmail doctor` adalah pembuktian identitas dan konektivitas, bukan formalitas.
+- **Wajib Berhenti**: Jika vonis adalah `ORCMAIL TIDAK SIAP`, agen **WAJIB SEGERA BERHENTI** dan melaporkan kegagalan di pane terminal manusia. Agen dilarang melanjutkan pekerjaan dalam keadaan tidak terhubung ke Orc.
+
+## 3. Disiplin Pelaporan & Kotak Surat (File-Based Mailbox)
+
+- **Kapan Wajib Lapor**:
+  1. Setiap kali suatu order / instruksi selesai dikerjakan (`orcmail report`).
+  2. Setiap kali agen terblokir / membutuhkan keputusan arah desain (`orcmail ask`).
+  3. Setiap kali menemukan anomali, regresi, atau risiko adversarial (`orcmail ask` atau `orcmail report`).
+- **Larangan Menaruh Hasil Hanya di Scroll**: Dilarang hanya mencetak ringkasan panjang di stdout terminal pane. Buffer scroll terminal terbatas dan terbukti memotong data penting. Semua laporan lengkap wajib ditulis ke file atau dikirim via `orcmail report`.
+- **Notifikasi Pointer Saja (Lightweight Notification)**:
+  - Notifikasi ke Orc dikirim otomatis oleh `orcmail` dalam format satu baris:
+    `MAIL <path-absolut> :: report :: <subjek> :: from <pane>`
+  - Dilarang menyalin (*copy-paste*) isi laporan ke pesan notifikasi atau ke prompt Herdr. Isi laporan dibaca oleh Orc langsung dari file pointer.
+- **Subjek yang Terpindai (Scannable Subject)**:
+  Gunakan format subjek yang jelas dan padat, contoh:
+  - `ORDER AC selesai: 3 file, verifikasi hijau`
+  - `BLOCKED: butuh token gateway untuk webhook bridge`
+  - `RISIKO: false positive terdeteksi pada preflight check`
+
+## 4. Disiplin Eksekusi & Batasan Wewenang
+
+- **Dilarang Menggunakan Timer / Sleep**: Dilarang menggunakan loop polling `sleep` untuk menunggu balasan Orc atau agen lain. Agen harus mengakhiri giliran (*turn*) setelah lapor, dan akan dibangunkan oleh Herdr ketika ada giliran baru.
+- **Dilarang Menumpuk Pesan (Anti-Piling Protocol)**: Pengiriman perintah antar-pane menerapkan protokol verifikasi status. Jangan menumpuk pesan saat agen sasaran sedang tidak idle.
+- **Batas Wewenang Mutlak Orc**:
+  - Agen di pane **DILARANG** menutup bead atau tugas sbeads (`sbeads close`).
+  - Agen di pane **DILARANG** melakukan `git commit` atau `git push`.
+  - Wewenang commit, push, dan penyelesaian tugas hanya dimiliki oleh Orc setelah verifikasi menyeluruh.
+
+## 5. Permission Dialogs (Mengurangi Kebisingan Dialog Izin)
+
+- **Opsi Persist (3) Wajib**: Setiap agen yang menemui dialog izin untuk perintah yang berulang dalam satu order **WAJIB** memilih opsi persist (`3`) untuk prefiks perintah yang sempit, **BUKAN** mengulang opsi `1` (yes once) berkali-kali yang membanjiri Orc dengan notifikasi `BLOCKED`.
+- **Penggabungan Eksekusi**: Agen **WAJIB** menggabungkan percobaan sejenis ke dalam satu skrip atau beberapa perintah berurutan dalam satu panggilan terminal guna meminimalkan jumlah dialog izin.
+  - *Contoh konkret sesi ini*: pembuatan container pengujian berulang (`podman run --privileged` seri `p3-cN`) atau eksekusi pengujian beruntun (`podman exec tester test.sh`).
+- **Agen Blocked Tidak Perlu Lapor Manual**:
+  - Bila agen terhenti di dialog izin (*blocked*), agen **TIDAK PERLU MELAPOR** via `orcmail` atau `orc-notice`. Daemon `herdr-watch` secara otomatis menangkap status `blocked`, mengekstrak perintah beserta opsi `1..4`, dan memberitahu Orc.
+  - Orc dapat langsung menjawab dialog izin tersebut menggunakan `orcmail deal <pane> <1|2|3|4>`.
+- **Pelaporan Selesai / Keputusan**: Gunakan `orc-notice done "<subjek>"` saat tugas selesai, atau `orc-notice ask "<subjek>"` bila butuh keputusan desain sebelum melanjutkan.
+
+## 6. Ringkasan Perintah Penting
+
+```bash
+# Periksa kesiapan sebelum mulai kerja (WAJIB)
+bin/orcmail doctor
+
+# Cek identitas diri sendiri
+bin/orcmail whoami
+
+# Kirim laporan selesai
+bin/orcmail report "ORDER XX selesai: verifikasi lulus" --file laporan.md
+
+# Minta keputusan saat terblokir
+bin/orcmail ask "BLOCKED: butuh konfirmasi skema" --text "Rincian masalah..."
+
+# Periksa inbox yang belum di-ack
+bin/orcmail inbox
+```
