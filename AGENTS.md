@@ -16,7 +16,7 @@ Tindakan **PERTAMA** yang wajib dieksekusi oleh setiap agen pada setiap order ad
 /home/djs/project/herdr-orc-bridge/bin/orcmail doctor
 ```
 
-- **Vonis Kesiapan**: Perintah ini mengeluarkan baris vonis tunggal yang stabil: `ORCMAIL SIAP` (exit code 0) atau `ORCMAIL TIDAK SIAP: <alasan>` (exit code 2).
+- **Vonis Kesiapan**: Perintah ini (atau `make doctor`) mengeluarkan baris vonis tunggal yang stabil: `ORCMAIL SIAP` (exit code 0) atau `ORCMAIL TIDAK SIAP: <alasan>` (exit code 2).
 - **Gerbang Eksekusi**: `orcmail doctor` adalah pembuktian identitas dan konektivitas, bukan formalitas.
 - **Wajib Berhenti**: Jika vonis adalah `ORCMAIL TIDAK SIAP`, agen **WAJIB SEGERA BERHENTI** dan melaporkan kegagalan di pane terminal manusia. Agen dilarang melanjutkan pekerjaan dalam keadaan tidak terhubung ke Orc.
 
@@ -52,15 +52,16 @@ Tindakan **PERTAMA** yang wajib dieksekusi oleh setiap agen pada setiap order ad
 - **Penggabungan Eksekusi**: Agen **WAJIB** menggabungkan percobaan sejenis ke dalam satu skrip atau beberapa perintah berurutan dalam satu panggilan terminal guna meminimalkan jumlah dialog izin.
   - *Contoh konkret sesi ini*: pembuatan container pengujian berulang (`podman run --privileged` seri `p3-cN`) atau eksekusi pengujian beruntun (`podman exec tester test.sh`).
 - **Agen Blocked Tidak Perlu Lapor Manual**:
-  - Bila agen terhenti di dialog izin (*blocked*), agen **TIDAK PERLU MELAPOR** via `orcmail` atau `orc-notice`. Daemon `herdr-watch` secara otomatis menangkap status `blocked`, mengekstrak perintah beserta opsi `1..4`, dan memberitahu Orc.
-  - Orc dapat langsung menjawab dialog izin tersebut menggunakan `orcmail deal <pane> <1|2|3|4>`.
+  - Bila agen terhenti di dialog izin (*blocked*), agen **TIDAK PERLU MELAPOR** via `orcmail` atau `orc-notice`. Daemon `herdr-watch` secara otomatis menangkap status `blocked` dari Herdr API (`agent.get`), mengekstrak perintah beserta opsi `1..4`, dan memberitahu Orc.
+  - Orc dapat langsung menjawab dialog izin tersebut menggunakan `orcmail deal <pane> <1|2|3|4>`. Status agen diverifikasi ulang oleh `deal` sebelum menekan tombol guna mencegah balapan status (exit 2 jika bukan blocked).
 - **Pelaporan Selesai / Keputusan**: Gunakan `orc-notice done "<subjek>"` saat tugas selesai, atau `orc-notice ask "<subjek>"` bila butuh keputusan desain sebelum melanjutkan.
 
 ## 6. Ringkasan Perintah Penting
 
 ```bash
-# Periksa kesiapan sebelum mulai kerja (WAJIB)
+# Periksa kesiapan sebelum mulai kerja (WAJIB, via biner atau make)
 bin/orcmail doctor
+make doctor
 
 # Cek identitas diri sendiri
 bin/orcmail whoami
@@ -73,4 +74,13 @@ bin/orcmail ask "BLOCKED: butuh konfirmasi skema" --text "Rincian masalah..."
 
 # Periksa inbox yang belum di-ack
 bin/orcmail inbox
+
+# Pantau papan order aktif (pencatatan lokal, tanpa kirim sendiri)
+bin/orcmail board ls
+
+# Jalankan pengujian penuh (TAP)
+make test
+
+# Pantau status service dan proses watcher
+make status
 ```
