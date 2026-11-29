@@ -5,14 +5,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Portable user home resolution (handles nested container agent subshells)
+# Portable user home resolution (handles nested container agent subshells when HOME is unset)
 USER_HOME="${HOME:-}"
-if command -v getent >/dev/null 2>&1; then
+if [ -z "$USER_HOME" ] && command -v getent >/dev/null 2>&1; then
     PASSWD_HOME="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6 || true)"
     if [ -n "$PASSWD_HOME" ]; then
-        if [ ! -d "$USER_HOME/.local/bin" ] && [ -d "$PASSWD_HOME/.local/bin" ]; then
-            USER_HOME="$PASSWD_HOME"
-        fi
+        USER_HOME="$PASSWD_HOME"
     fi
 fi
 
@@ -142,26 +140,35 @@ fi
 
 install_symlink "$REPO_DIR/systemd/herdr-watch.service" "$SYSTEMD_DIR/herdr-watch.service"
 
-# 4. Systemd daemon-reload & enable (start only if inactive)
+# 4. Systemd daemon-reload & enable (start only if inactive and user bus is reachable)
 if command -v systemctl >/dev/null 2>&1; then
-    if [ "$DRY_RUN" -eq 1 ]; then
-        echo "[DRY-RUN] Would run: systemctl --user daemon-reload"
-        echo "[DRY-RUN] Would run: systemctl --user enable herdr-watch.service"
-        if systemctl --user is-active --quiet herdr-watch 2>/dev/null; then
-            echo "[DRY-RUN] Service 'herdr-watch' is already active; would not start"
+    if systemctl --user is-system-running >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" ] || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "[DRY-RUN] Would run: systemctl --user daemon-reload"
+            echo "[DRY-RUN] Would run: systemctl --user enable herdr-watch.service"
+            if systemctl --user is-active --quiet herdr-watch 2>/dev/null; then
+                echo "[DRY-RUN] Service 'herdr-watch' is already active; would not start"
+            else
+                echo "[DRY-RUN] Service 'herdr-watch' is inactive; would run: systemctl --user start herdr-watch.service"
+            fi
         else
-            echo "[DRY-RUN] Service 'herdr-watch' is inactive; would run: systemctl --user start herdr-watch.service"
+            systemctl --user daemon-reload 2>/dev/null || true
+            systemctl --user enable herdr-watch.service >/dev/null 2>&1 || true
+            if systemctl --user is-active --quiet herdr-watch 2>/dev/null; then
+                echo "[OK] Service 'herdr-watch' is already active (skipped start)"
+            else
+                if systemctl --user start herdr-watch.service 2>/dev/null; then
+                    echo "[STARTED] Service 'herdr-watch' started"
+                else
+                    echo "[INFO] Could not start service 'herdr-watch' (systemd user bus inactive; skipped start)"
+                fi
+            fi
         fi
     else
-        systemctl --user daemon-reload
-        systemctl --user enable herdr-watch.service >/dev/null 2>&1 || true
-        if systemctl --user is-active --quiet herdr-watch 2>/dev/null; then
-            echo "[OK] Service 'herdr-watch' is already active (skipped start)"
-        else
-            systemctl --user start herdr-watch.service
-            echo "[STARTED] Service 'herdr-watch' started"
-        fi
+        echo "[INFO] systemd --user tidak tersedia atau bus user tidak aktif; aktivasi service dilewati (symlink unit tetap terpasang)"
     fi
+else
+    echo "[INFO] systemctl tidak ditemukan di PATH; aktivasi service dilewati (gunakan supervisor alternatif)"
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then

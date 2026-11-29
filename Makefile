@@ -6,22 +6,8 @@
 PREFIX ?= $(HOME)/.local
 SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
 
-# Pass overrides only when explicitly defined by caller, allowing install.sh to use portable resolution by default
-ifeq ($(origin PREFIX),command line)
 INSTALL_PREFIX_ARG := PREFIX="$(PREFIX)"
-else ifeq ($(origin PREFIX),environment)
-INSTALL_PREFIX_ARG := PREFIX="$(PREFIX)"
-else
-INSTALL_PREFIX_ARG :=
-endif
-
-ifeq ($(origin SYSTEMD_USER_DIR),command line)
 INSTALL_SYSTEMD_ARG := SYSTEMD_USER_DIR="$(SYSTEMD_USER_DIR)"
-else ifeq ($(origin SYSTEMD_USER_DIR),environment)
-INSTALL_SYSTEMD_ARG := SYSTEMD_USER_DIR="$(SYSTEMD_USER_DIR)"
-else
-INSTALL_SYSTEMD_ARG :=
-endif
 
 .PHONY: help check install-dry-run install doctor status test uninstall
 
