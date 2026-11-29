@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=11
+TOTAL_TESTS=17
 PASSED=0
 FAILED=0
 
@@ -257,6 +257,117 @@ test_11() {
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Test 12: set lalu ls menampilkan umur
+# ------------------------------------------------------------------------------
+test_12() {
+    local out ret=0
+    "$ORCMAIL" board set "wG:p2K" --text "Kerjakan ORDER AS" >/dev/null || ret=$?
+    if [ $ret -ne 0 ]; then
+        report_tap 12 "set lalu ls menampilkan umur" 1 "board set failed with exit $ret"
+        return
+    fi
+
+    out="$("$ORCMAIL" board ls 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q "wG:p2K" && echo "$out" | grep -qE "[0-9]+[smhd]" && echo "$out" | grep -q "Kerjakan ORDER AS"; then
+        report_tap 12 "set lalu ls menampilkan umur" 0
+    else
+        report_tap 12 "set lalu ls menampilkan umur" 1 "Expected wG:p2K, age [smhd], and order text in board ls, got: $out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 13: set kedua menolak tanpa --force
+# ------------------------------------------------------------------------------
+test_13() {
+    local out ret=0
+    out="$("$ORCMAIL" board set "wG:p2K" --text "Order tandingan tanpa force" 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q "sudah memiliki order aktif" && echo "$out" | grep -q -- "--force"; then
+        report_tap 13 "set kedua menolak tanpa --force" 0
+    else
+        report_tap 13 "set kedua menolak tanpa --force" 1 "Expected exit 2 and mention of force, got exit $ret: $out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 14: dengan --force menimpa
+# ------------------------------------------------------------------------------
+test_14() {
+    local out ret=0
+    out="$("$ORCMAIL" board set "wG:p2K" --text "Order tandingan dengan force" --force 2>&1)" || ret=$?
+    if [ $ret -ne 0 ]; then
+        report_tap 14 "dengan --force menimpa" 1 "board set --force failed with exit $ret: $out"
+        return
+    fi
+
+    local show_out
+    show_out="$("$ORCMAIL" board show "wG:p2K" 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$show_out" | grep -q "Order tandingan dengan force"; then
+        report_tap 14 "dengan --force menimpa" 0
+    else
+        report_tap 14 "dengan --force menimpa" 1 "Expected updated text, got: $show_out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 15: done memindahkan ke arsip dan ls kosong
+# ------------------------------------------------------------------------------
+test_15() {
+    local out ret=0
+    out="$("$ORCMAIL" board done "wG:p2K" 2>&1)" || ret=$?
+    if [ $ret -ne 0 ]; then
+        report_tap 15 "done memindahkan ke arsip dan ls kosong" 1 "board done failed with exit $ret: $out"
+        return
+    fi
+
+    # Check archive directory has file for wG:p2K
+    shopt -s nullglob
+    local arch_files=("$ORCMAIL_STATE_DIR/board/archive"/*"wG:p2K"*.json)
+    shopt -u nullglob
+    if [ ${#arch_files[@]} -eq 0 ]; then
+        report_tap 15 "done memindahkan ke arsip dan ls kosong" 1 "No archive json found for wG:p2K in $ORCMAIL_STATE_DIR/board/archive"
+        return
+    fi
+
+    local ls_out
+    ls_out="$("$ORCMAIL" board ls 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$ls_out" | grep -q "kosong"; then
+        report_tap 15 "done memindahkan ke arsip dan ls kosong" 0
+    else
+        report_tap 15 "done memindahkan ke arsip dan ls kosong" 1 "Expected board ls empty, got: $ls_out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 16: done pada pane tanpa order exit 3
+# ------------------------------------------------------------------------------
+test_16() {
+    local out ret=0
+    out="$("$ORCMAIL" board done "wG:p99" 2>&1)" || ret=$?
+    if [ $ret -eq 3 ] && echo "$out" | grep -q "wG:p99" && echo "$out" | grep -q "tidak memiliki order aktif"; then
+        report_tap 16 "done pada pane tanpa order exit 3" 0
+    else
+        report_tap 16 "done pada pane tanpa order exit 3" 1 "Expected exit 3 and message mentioning wG:p99, got exit $ret: $out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 17: ORCMAIL_STATE_DIR terisolasi (state nyata tidak tersentuh)
+# ------------------------------------------------------------------------------
+test_17() {
+    local real_board_dir="$REPO_DIR/state/board"
+    shopt -s nullglob
+    local leaked_active=("$real_board_dir/active"/*"wG:p2K"* "$real_board_dir/active"/*"wG:p99"*)
+    local leaked_arch=("$real_board_dir/archive"/*"wG:p2K"* "$real_board_dir/archive"/*"wG:p99"*)
+    shopt -u nullglob
+
+    if [ ${#leaked_active[@]} -eq 0 ] && [ ${#leaked_arch[@]} -eq 0 ]; then
+        report_tap 17 "ORCMAIL_STATE_DIR terisolasi (state nyata tidak tersentuh)" 0
+    else
+        report_tap 17 "ORCMAIL_STATE_DIR terisolasi (state nyata tidak tersentuh)" 1 "Leaked files in real state: ${leaked_active[*]} ${leaked_arch[*]}"
+    fi
+}
+
 # Run all tests
 test_1
 test_2
@@ -269,6 +380,12 @@ test_8
 test_9
 test_10
 test_11
+test_12
+test_13
+test_14
+test_15
+test_16
+test_17
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

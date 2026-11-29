@@ -8,7 +8,10 @@ STATE_DIR="${ORCMAIL_STATE_DIR:-$REPO_DIR/state}"
 INBOX_DIR="$STATE_DIR/inbox"
 OUTBOX_DIR="$STATE_DIR/outbox"
 ARCHIVE_DIR="$STATE_DIR/archive"
-mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR"
+BOARD_DIR="$STATE_DIR/board"
+BOARD_ACTIVE_DIR="$BOARD_DIR/active"
+BOARD_ARCHIVE_DIR="$BOARD_DIR/archive"
+mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR" "$BOARD_ACTIVE_DIR" "$BOARD_ARCHIVE_DIR"
 
 HERDR_BIN="${HERDR_BIN_PATH:-$(which herdr 2>/dev/null || echo /home/djs/.local/bin/herdr)}"
 
@@ -585,6 +588,7 @@ cmd_status() {
     local inbox_files=("$INBOX_DIR"/*.md)
     local archive_files=("$ARCHIVE_DIR"/*.md)
     local outbox_files=("$OUTBOX_DIR"/*.md)
+    local board_files=("$BOARD_ACTIVE_DIR"/*.json)
     shopt -u nullglob
 
     echo ""
@@ -592,6 +596,7 @@ cmd_status() {
     echo "  Inbox (un-acked) : ${#inbox_files[@]} message(s)"
     echo "  Archive (acked)  : ${#archive_files[@]} message(s)"
     echo "  Outbox           : ${#outbox_files[@]} message(s)"
+    echo "  Board (active)   : ${#board_files[@]} order(s)"
 }
 
 # ------------------------------------------------------------------------------
@@ -716,6 +721,284 @@ cmd_deal() {
 }
 
 # ------------------------------------------------------------------------------
+# Helpers: format_relative_age
+# ------------------------------------------------------------------------------
+format_relative_age() {
+    local created_epoch="$1"
+    local now_epoch
+    now_epoch="$(date -u +"%s")"
+    local diff=$((now_epoch - created_epoch))
+    if [ $diff -lt 0 ]; then diff=0; fi
+
+    if [ $diff -lt 60 ]; then
+        echo "${diff}s"
+    elif [ $diff -lt 3600 ]; then
+        echo "$((diff / 60))m"
+    elif [ $diff -lt 86400 ]; then
+        local hrs=$((diff / 3600))
+        local rem_mins=$(((diff % 3600) / 60))
+        if [ $rem_mins -eq 0 ]; then
+            echo "${hrs}h"
+        else
+            echo "${hrs}h${rem_mins}m"
+        fi
+    else
+        local days=$((diff / 86400))
+        echo "${days}d"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: board [ls|set|done|show]
+# ------------------------------------------------------------------------------
+cmd_board_ls() {
+    shopt -s nullglob
+    local files=("$BOARD_ACTIVE_DIR"/*.json)
+    shopt -u nullglob
+
+    if [ ${#files[@]} -eq 0 ]; then
+        echo "(papan order kosong)"
+        return 0
+    fi
+
+    local lines=()
+    for f in "${files[@]}"; do
+        local p o c_at c_ts
+        if command -v jq >/dev/null 2>&1; then
+            p="$(jq -r '.pane // empty' "$f")"
+            o="$(jq -r '.order // empty' "$f")"
+            c_at="$(jq -r '.created_at // empty' "$f")"
+            c_ts="$(jq -r '.created_ts // empty' "$f")"
+        else
+            p="$(sed -n 's/.*"pane"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f")"
+            o="$(sed -n 's/.*"order"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f")"
+            c_at="$(sed -n 's/.*"created_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f")"
+            c_ts="$(sed -n 's/.*"created_ts"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$f")"
+        fi
+        [ -z "$c_ts" ] && [ -n "$c_at" ] && c_ts="$(date -u -d "$c_at" +"%s" 2>/dev/null || date -u +"%s")"
+        [ -z "$c_ts" ] && c_ts="$(date -u +"%s")"
+        local age
+        age="$(format_relative_age "$c_ts")"
+        lines+=("${c_ts}"$'\t'"${p}"$'\t'"${age}"$'\t'"${o}")
+    done
+
+    printf "%-12s %-8s %s\n" "PANE" "AGE" "ORDER"
+    printf "%-12s %-8s %s\n" "----" "---" "-----"
+    printf "%s\n" "${lines[@]}" | sort -n -k1,1 | while IFS=$'\t' read -r _ts p age o; do
+        printf "%-12s %-8s %s\n" "$p" "$age" "$o"
+    done
+}
+
+cmd_board_set() {
+    local pane=""
+    local text=""
+    local force=0
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force) force=1; shift ;;
+            --text)
+                if [ $# -lt 2 ]; then
+                    echo "orcmail board set: argumen --text membutuhkan nilai" >&2
+                    return 2
+                fi
+                text="$2"; shift 2 ;;
+            --text=*) text="${1#*=}"; shift ;;
+            -*)
+                echo "orcmail board set: opsi tidak dikenal: $1" >&2
+                return 2
+                ;;
+            *)
+                if [ -z "$pane" ]; then
+                    pane="$1"
+                elif [ -z "$text" ]; then
+                    text="$1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    # Validation
+    if [ -z "$pane" ] || ! [[ "$pane" =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
+        echo "orcmail board set: pane '$pane' tidak valid" >&2
+        return 2
+    fi
+
+    if [ -z "$text" ]; then
+        echo "orcmail board set: teks order wajib diisi (--text \"...\")" >&2
+        return 2
+    fi
+
+    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
+    if [ -f "$order_file" ]; then
+        if [ "$force" -ne 1 ]; then
+            echo "orcmail board set: pane '$pane' sudah memiliki order aktif; gunakan --force untuk menimpa" >&2
+            return 2
+        fi
+        # Archive superseded order
+        local ts_arch
+        ts_arch="$(date -u +"%Y%m%d_%H%M%S")"
+        cp "$order_file" "$BOARD_ARCHIVE_DIR/${ts_arch}-${pane}-superseded.json" 2>/dev/null || true
+    fi
+
+    local ts_iso ts_epoch
+    ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    ts_epoch="$(date -u +"%s")"
+
+    local json_content
+    if command -v jq >/dev/null 2>&1; then
+        json_content="$(jq -n \
+            --arg pane "$pane" \
+            --arg order "$text" \
+            --arg created_at "$ts_iso" \
+            --argjson created_ts "$ts_epoch" \
+            '{pane: $pane, order: $order, created_at: $created_at, created_ts: $created_ts}')"
+    else
+        local escaped_text="${text//\\/\\\\}"
+        escaped_text="${escaped_text//\"/\\\"}"
+        json_content="{\"pane\":\"$pane\",\"order\":\"$escaped_text\",\"created_at\":\"$ts_iso\",\"created_ts\":$ts_epoch}"
+    fi
+
+    echo "$json_content" > "$order_file"
+    echo "[BOARD] Order aktif dicatat untuk pane '$pane': $text"
+    return 0
+}
+
+cmd_board_done() {
+    local pane="${1:-}"
+    if [ -z "$pane" ] || ! [[ "$pane" =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
+        echo "orcmail board done: target pane tidak valid atau tidak diisi: '$pane'" >&2
+        return 2
+    fi
+
+    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
+    if [ ! -f "$order_file" ]; then
+        echo "orcmail board done: pane '$pane' tidak memiliki order aktif" >&2
+        return 3
+    fi
+
+    local ts_arch closed_iso closed_epoch
+    ts_arch="$(date -u +"%Y%m%d_%H%M%S")"
+    closed_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    closed_epoch="$(date -u +"%s")"
+
+    local archive_file="$BOARD_ARCHIVE_DIR/${ts_arch}-${pane}.json"
+
+    if command -v jq >/dev/null 2>&1; then
+        jq \
+            --arg closed_at "$closed_iso" \
+            --argjson closed_ts "$closed_epoch" \
+            '. + {closed_at: $closed_at, closed_ts: $closed_ts}' \
+            "$order_file" > "$archive_file"
+    else
+        grep -v '}' "$order_file" > "$archive_file"
+        echo "  \"closed_at\": \"$closed_iso\"," >> "$archive_file"
+        echo "  \"closed_ts\": $closed_epoch" >> "$archive_file"
+        echo "}" >> "$archive_file"
+    fi
+
+    rm -f "$order_file"
+    echo "[BOARD] Order untuk pane '$pane' telah ditutup dan diarsipkan."
+    return 0
+}
+
+cmd_board_show() {
+    local pane="${1:-}"
+    if [ -z "$pane" ] || ! [[ "$pane" =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
+        echo "orcmail board show: target pane tidak valid atau tidak diisi: '$pane'" >&2
+        return 2
+    fi
+
+    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
+    if [ ! -f "$order_file" ]; then
+        echo "orcmail board show: pane '$pane' tidak memiliki order aktif" >&2
+        return 3
+    fi
+
+    local p o c_at c_ts
+    if command -v jq >/dev/null 2>&1; then
+        p="$(jq -r '.pane // empty' "$order_file")"
+        o="$(jq -r '.order // empty' "$order_file")"
+        c_at="$(jq -r '.created_at // empty' "$order_file")"
+        c_ts="$(jq -r '.created_ts // empty' "$order_file")"
+    else
+        p="$(sed -n 's/.*"pane"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$order_file")"
+        o="$(sed -n 's/.*"order"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$order_file")"
+        c_at="$(sed -n 's/.*"created_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$order_file")"
+        c_ts="$(sed -n 's/.*"created_ts"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$order_file")"
+    fi
+    [ -z "$c_ts" ] && [ -n "$c_at" ] && c_ts="$(date -u -d "$c_at" +"%s" 2>/dev/null || date -u +"%s")"
+    [ -z "$c_ts" ] && c_ts="$(date -u +"%s")"
+    local age
+    age="$(format_relative_age "$c_ts")"
+
+    # Search for latest report from pane in inbox and archive
+    local latest_report="(belum ada laporan)"
+    local pane_slug="${pane//:/-}"
+    shopt -s nullglob
+    local report_files=("$INBOX_DIR"/*"$pane_slug"*.md "$ARCHIVE_DIR"/*"$pane_slug"*.md "$INBOX_DIR"/*.md "$ARCHIVE_DIR"/*.md)
+    shopt -u nullglob
+
+    local newest_rep_ts=""
+    local newest_rep_info=""
+
+    local -A seen_files
+    for rf in "${report_files[@]}"; do
+        [ -n "${seen_files["$rf"]:-}" ] && continue
+        seen_files["$rf"]=1
+        [ ! -f "$rf" ] && continue
+
+        local rep_pane
+        rep_pane="$(sed -n 's/^from_pane:[[:space:]]*//p' "$rf" | head -1)"
+        [ -z "$rep_pane" ] && rep_pane="$(sed -n 's/^pane:[[:space:]]*//p' "$rf" | head -1)"
+        if [ "$rep_pane" = "$pane" ]; then
+            local rep_ts rep_subj
+            rep_ts="$(sed -n 's/^ts:[[:space:]]*//p' "$rf" | head -1)"
+            rep_subj="$(sed -n 's/^subject:[[:space:]]*//p' "$rf" | head -1)"
+            local abs_rf
+            abs_rf="$(readlink -f "$rf" 2>/dev/null || realpath "$rf")"
+            if [ -z "$newest_rep_ts" ] || [[ "$rep_ts" > "$newest_rep_ts" ]]; then
+                newest_rep_ts="$rep_ts"
+                newest_rep_info="${rep_subj} (ts: ${rep_ts}) [${abs_rf}]"
+            fi
+        fi
+    done
+
+    [ -n "$newest_rep_info" ] && latest_report="$newest_rep_info"
+
+    echo "Pane             : $p"
+    echo "Order            : $o"
+    echo "Waktu Dibuat     : $c_at ($age lalu)"
+    echo "Laporan Terakhir : $latest_report"
+    return 0
+}
+
+cmd_board() {
+    local sub="${1:-}"
+    if [ -z "$sub" ]; then
+        cmd_board_ls
+        return $?
+    fi
+    shift || true
+
+    case "$sub" in
+        ls) cmd_board_ls "$@" ;;
+        set) cmd_board_set "$@" ;;
+        done) cmd_board_done "$@" ;;
+        show) cmd_board_show "$@" ;;
+        -h|--help|help)
+            echo "Usage: orcmail board [ls|set|done|show] ..."
+            ;;
+        *)
+            echo "orcmail board: subperintah tidak dikenal: $sub" >&2
+            echo "Usage: orcmail board [ls|set|done|show]" >&2
+            return 2
+            ;;
+    esac
+}
+
+# ------------------------------------------------------------------------------
 # Help
 # ------------------------------------------------------------------------------
 show_help() {
@@ -735,6 +1018,14 @@ Usage:
       Save order to state/outbox/ and deliver with status verification protocol.
   orcmail deal <pane> <1|2|3|4>
       Answer an open permission dialog on <pane> with option 1..4 (verifies blocked first).
+  orcmail board [ls]
+      List open orders across all panes with relative age, oldest first.
+  orcmail board set <pane> --text "<order>" [--force]
+      Record active order for <pane> (rejects overwrite unless --force).
+  orcmail board done <pane>
+      Close active order for <pane> and move to state/board/archive/.
+  orcmail board show <pane>
+      Display active order text, created time, relative age, and latest report.
   orcmail inbox [--unread]
       List unacknowledged messages in state/inbox/.
   orcmail read <id|path>
@@ -750,7 +1041,7 @@ Exit Codes:
   0: Success / ORCMAIL SIAP
   1: File / write error / notification dispatch error
   2: Usage error / resolution failure / ORCMAIL TIDAK SIAP
-  3: Order delivery pending (target pane busy, not idle/done)
+  3: Order delivery pending / Pane does not have active order on board
   4: Order delivery failure / Deal verification timeout
 EOF
 }
@@ -769,6 +1060,7 @@ case "$cmd" in
     ask) cmd_post "decision" "$@" ;;
     order) cmd_order "$@" ;;
     deal) cmd_deal "$@" ;;
+    board) cmd_board "$@" ;;
     inbox) cmd_inbox "$@" ;;
     read) cmd_read "$@" ;;
     ack) cmd_ack "$@" ;;
