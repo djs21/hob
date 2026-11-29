@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# orcmail-test — TAP test suite for orcmail dynamic resolution, mailboxes, and delivery protocol
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ORCMAIL="$REPO_DIR/bin/orcmail"
+
+# Temporary isolated state directory for testing
+TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
+trap 'rm -rf "$TEST_TMP"' EXIT
+export ORCMAIL_STATE_DIR="$TEST_TMP/state"
+
+TOTAL_TESTS=11
+PASSED=0
+FAILED=0
+
+echo "1..$TOTAL_TESTS"
+
+report_tap() {
+    local num="$1"
+    local desc="$2"
+    local status="$3"
+    local diag="${4:-}"
+    if [ "$status" -eq 0 ]; then
+        echo "ok $num - $desc"
+        PASSED=$((PASSED + 1))
+    else
+        echo "not ok $num - $desc"
+        [ -n "$diag" ] && echo "# $diag"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 1: whoami via env boneka
+# ------------------------------------------------------------------------------
+test_1() {
+    local out ret=0
+    export HERDR_PANE_ID="test:p99"
+    export HERDR_AGENT_GET_CMD='echo "{\"id\":\"cli:agent:get\",\"result\":{\"agent\":{\"pane_id\":\"test:p99\",\"agent\":\"agy\"}}}"'
+    out="$("$ORCMAIL" whoami 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && [ "$out" = "test:p99" ]; then
+        report_tap 1 "whoami via env boneka" 0
+    else
+        report_tap 1 "whoami via env boneka" 1 "Expected 'test:p99' exit 0, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 2: whoami tanpa env & tanpa --from exit 2
+# ------------------------------------------------------------------------------
+test_2() {
+    local out ret=0
+    unset HERDR_PANE_ID || true
+    unset HERDR_AGENT_GET_CMD || true
+    out="$(env -u HERDR_PANE_ID "$ORCMAIL" whoami 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q "identitas diri tidak dapat ditemukan"; then
+        report_tap 2 "whoami tanpa env & tanpa --from exit 2" 0
+    else
+        report_tap 2 "whoami tanpa env & tanpa --from exit 2" 1 "Expected exit 2 and not found message, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 3: resolve Orc via nama 'orc' (fixture)
+# ------------------------------------------------------------------------------
+test_3() {
+    local out ret=0
+    unset ORC_PANE || true
+    export HERDR_AGENT_GET_CMD='
+        if [ "$1" = "orc" ]; then
+            echo "{\"id\":\"cli:agent:get\",\"result\":{\"agent\":{\"name\":\"orc\",\"agent\":\"pi\",\"pane_id\":\"wG:p1\"}}}"
+        else
+            echo "{\"error\":\"not_found\"}"
+        fi'
+    out="$("$ORCMAIL" orc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && [ "$out" = "orc" ]; then
+        report_tap 3 "resolve Orc via nama 'orc' (fixture)" 0
+    else
+        report_tap 3 "resolve Orc via nama 'orc' (fixture)" 1 "Expected 'orc' exit 0, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 4: resolve via scan satu kandidat pi
+# ------------------------------------------------------------------------------
+test_4() {
+    local out ret=0
+    unset ORC_PANE || true
+    # herdr agent get fails so it falls back to scan
+    export HERDR_AGENT_GET_CMD='echo "{\"error\":\"not_found\"}"'
+    export HERDR_PANE_LIST_CMD='echo "{\"id\":\"cli:pane:list\",\"result\":{\"panes\":[{\"pane_id\":\"wZ:p5\",\"agent\":\"pi\",\"label\":\"coordinator\",\"cwd\":\"/tmp\"},{\"pane_id\":\"wZ:p6\",\"agent\":\"agy\",\"label\":\"worker\",\"cwd\":\"/tmp\"}]}}"'
+    out="$("$ORCMAIL" orc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && [ "$out" = "wZ:p5" ]; then
+        report_tap 4 "resolve via scan satu kandidat pi" 0
+    else
+        report_tap 4 "resolve via scan satu kandidat pi" 1 "Expected 'wZ:p5' exit 0, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 5: ambigu dua kandidat pi exit 2 + kandidat tercetak
+# ------------------------------------------------------------------------------
+test_5() {
+    local out ret=0
+    unset ORC_PANE || true
+    export HERDR_AGENT_GET_CMD='echo "{\"error\":\"not_found\"}"'
+    export HERDR_PANE_LIST_CMD='echo "{\"id\":\"cli:pane:list\",\"result\":{\"panes\":[{\"pane_id\":\"wA:p1\",\"agent\":\"pi\",\"label\":\"leader1\",\"cwd\":\"/dir1\"},{\"pane_id\":\"wB:p2\",\"agent\":\"pi\",\"label\":\"leader2\",\"cwd\":\"/dir2\"}]}}"'
+    out="$("$ORCMAIL" orc 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q "ambigu" && echo "$out" | grep -q "wA:p1" && echo "$out" | grep -q "wB:p2"; then
+        report_tap 5 "ambigu dua kandidat pi exit 2 + kandidat tercetak" 0
+    else
+        report_tap 5 "ambigu dua kandidat pi exit 2 + kandidat tercetak" 1 "Expected exit 2 and candidate list, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 6: report -> inbox -> read -> ack -> archive roundtrip
+# ------------------------------------------------------------------------------
+test_6() {
+    local ret=0
+    export HERDR_PANE_ID="wT:p1"
+    export HERDR_AGENT_GET_CMD='echo "{\"id\":\"cli:agent:get\",\"result\":{\"agent\":{\"pane_id\":\"wT:p1\",\"name\":\"worker\",\"agent\":\"agy\"}}}"'
+    
+    # 1. Report
+    local file_path
+    file_path="$("$ORCMAIL" report "Test TAP Roundtrip" --text "Payload data 123" --no-notify)" || ret=$?
+    if [ $ret -ne 0 ] || [ ! -f "$file_path" ]; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Failed to write report file: $file_path"
+        return
+    fi
+
+    # 2. Inbox list
+    local inbox_out
+    inbox_out="$("$ORCMAIL" inbox)" || ret=$?
+    if [ $ret -ne 0 ] || ! echo "$inbox_out" | grep -q "Test TAP Roundtrip"; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Inbox does not list message: $inbox_out"
+        return
+    fi
+
+    # 3. Read
+    local read_out
+    read_out="$("$ORCMAIL" read test-tap-roundtrip)" || ret=$?
+    if [ $ret -ne 0 ] || ! echo "$read_out" | grep -q "Payload data 123"; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Read failed or missing body: $read_out"
+        return
+    fi
+
+    # 4. Ack
+    local ack_out
+    ack_out="$("$ORCMAIL" ack test-tap-roundtrip)" || ret=$?
+    if [ $ret -ne 0 ] || ! echo "$ack_out" | grep -q "Acknowledged and archived"; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Ack failed: $ack_out"
+        return
+    fi
+
+    # 5. Verify archive
+    shopt -s nullglob
+    local arch_files=("$ORCMAIL_STATE_DIR/archive"/*.md)
+    shopt -u nullglob
+    if [ ${#arch_files[@]} -ne 1 ]; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Archive file missing after ack"
+        return
+    fi
+
+    # 6. Verify inbox empty
+    inbox_out="$("$ORCMAIL" inbox)"
+    if ! echo "$inbox_out" | grep -q "(inbox kosong)"; then
+        report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 1 "Inbox not empty after ack: $inbox_out"
+        return
+    fi
+
+    report_tap 6 "report -> inbox -> read -> ack -> archive roundtrip" 0
+}
+
+# ------------------------------------------------------------------------------
+# Test 7: order ke pane non-idle menghasilkan exit 3 'tertunda' (HERDR_STATUS_CMD fixture)
+# ------------------------------------------------------------------------------
+test_7() {
+    local out ret=0
+    export HERDR_STATUS_CMD='echo "working"'
+    out="$("$ORCMAIL" order "agent3" --text "Kerjakan tugas x" 2>&1)" || ret=$?
+    if [ $ret -eq 3 ] && echo "$out" | grep -q "tertunda"; then
+        report_tap 7 "order ke pane non-idle menghasilkan exit 3 'tertunda' (HERDR_STATUS_CMD fixture)" 0
+    else
+        report_tap 7 "order ke pane non-idle menghasilkan exit 3 'tertunda' (HERDR_STATUS_CMD fixture)" 1 "Expected exit 3 and 'tertunda', got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 8: delivery sukses diverifikasi lewat fixture status working
+# ------------------------------------------------------------------------------
+test_8() {
+    local out ret=0
+    # Status file to simulate state change from idle -> working
+    local status_file="$TEST_TMP/agent_status.txt"
+    echo "idle" > "$status_file"
+
+    export HERDR_STATUS_CMD="cat '$status_file'"
+    export HERDR_AGENT_PROMPT_CMD="echo 'working' > '$status_file'"
+
+    out="$("$ORCMAIL" order "agent3" --text "Kerjakan tugas y" 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q "terkirim dan diterima"; then
+        report_tap 8 "delivery sukses diverifikasi lewat fixture status working" 0
+    else
+        report_tap 8 "delivery sukses diverifikasi lewat fixture status working" 1 "Expected exit 0 and success message, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 9: deal menolak saat pane tidak blocked
+# ------------------------------------------------------------------------------
+test_9() {
+    local out ret=0
+    export HERDR_STATUS_CMD='echo "working"'
+    out="$("$ORCMAIL" deal "wG:p2K" 1 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q "tidak sedang berstatus blocked"; then
+        report_tap 9 "deal menolak saat pane tidak blocked" 0
+    else
+        report_tap 9 "deal menolak saat pane tidak blocked" 1 "Expected exit 2 and not blocked message, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 10: deal menjawab saat blocked dan beralih status
+# ------------------------------------------------------------------------------
+test_10() {
+    local out ret=0
+    local status_file="$TEST_TMP/deal_status.txt"
+    echo "blocked" > "$status_file"
+
+    export HERDR_STATUS_CMD="cat '$status_file'"
+    export HERDR_SEND_KEYS_CMD="echo 'working' > '$status_file'"
+
+    out="$("$ORCMAIL" deal "wG:p2K" 3 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q "DEAL berhasil"; then
+        report_tap 10 "deal menjawab saat blocked dan beralih status" 0
+    else
+        report_tap 10 "deal menjawab saat blocked dan beralih status" 1 "Expected exit 0 and DEAL berhasil, got '$out' exit $ret"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 11: deal verifikasi kegagalan bila pane tetap blocked
+# ------------------------------------------------------------------------------
+test_11() {
+    local out ret=0
+    export HERDR_STATUS_CMD='echo "blocked"'
+    export HERDR_SEND_KEYS_CMD='true'
+
+    out="$("$ORCMAIL" deal "wG:p2K" 2 2>&1)" || ret=$?
+    if [ $ret -eq 4 ] && echo "$out" | grep -q "DEAL gagal: .* masih berstatus blocked"; then
+        report_tap 11 "deal verifikasi kegagalan bila pane tetap blocked" 0
+    else
+        report_tap 11 "deal verifikasi kegagalan bila pane tetap blocked" 1 "Expected exit 4 and failure message, got '$out' exit $ret"
+    fi
+}
+
+# Run all tests
+test_1
+test_2
+test_3
+test_4
+test_5
+test_6
+test_7
+test_8
+test_9
+test_10
+test_11
+
+echo "# tests $TOTAL_TESTS"
+echo "# pass $PASSED"
+echo "# fail $FAILED"
+
+if [ $FAILED -gt 0 ]; then
+    exit 1
+fi
+exit 0

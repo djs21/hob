@@ -1,0 +1,9 @@
+# Runtime state and mailbox data
+state/
+
+# Python bytecode and caches
+__pycache__/
+*.pyc
+
+# Local log files
+*.log

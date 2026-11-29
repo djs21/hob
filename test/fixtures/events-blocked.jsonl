@@ -1,0 +1,4 @@
+{"event":"pane.agent_status_changed","data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"blocked","workspace_id":"wG"}}
+{"event":"pane.agent_status_changed","data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"blocked","workspace_id":"wG"}}
+{"event":"pane.agent_status_changed","data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"working","workspace_id":"wG"}}
+{"event":"pane.agent_status_changed","data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"blocked","workspace_id":"wG"}}

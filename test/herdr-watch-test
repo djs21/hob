@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# herdr-watch-test — TAP tests for the watcher, with no live herdr required.
+#
+# Everything that would touch herdr is injected:
+#   --replay-file            feeds the event frames that the socket would push
+#   HERDR_WATCH_READ_FIXTURE  supplies the pane text used to explain a block
+#   ORC_NOTICE                points at a stub that records instead of waking the Orc
+#
+# What this does NOT prove: that the socket protocol works against a live server
+# (herdr-watch-live-test.sh does that) or that a herdr restart is survived.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WATCH="$HERE/../bin/herdr-watch"
+FIX="$HERE/fixtures"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+count=0
+fail=0
+ok() {
+	count=$((count + 1))
+	printf 'ok %d - %s\n' "$count" "$1"
+}
+not_ok() {
+	count=$((count + 1))
+	fail=$((fail + 1))
+	printf 'not ok %d - %s\n' "$count" "$1"
+	[ $# -gt 1 ] && printf '# %s\n' "$2"
+}
+
+# A notice stub: records every call, and can be told to fail.
+cat >"$TMP/fake-notice" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\t%s\t%s\n' "$1" "$2" "$*" >> "$NOTICE_LOG"
+if [ "${FAIL_NOTICE:-0}" = "1" ]; then exit 4; fi
+exit 0
+STUB
+chmod +x "$TMP/fake-notice"
+
+run_watch() { # $1 = replay file, rest = extra args
+	local replay="$1"
+	shift
+	NOTICE_LOG="$TMP/notice.log" ORC_NOTICE="$TMP/fake-notice" \
+		HERDR_WATCH_READ_FIXTURE="${READ_FIXTURE:-$FIX/blocked-podman-dialog.txt}" \
+		FAIL_NOTICE="${FAIL_NOTICE:-0}" \
+		python3 "$WATCH" --replay-file "$replay" --no-state \
+		--debounce "${DEBOUNCE:-0}" "$@" >"$TMP/out.log" 2>"$TMP/err.log"
+}
+
+reset_log() { : >"$TMP/notice.log"; }
+
+printf '1..9\n'
+
+# 1. a blocked pane produces exactly one notice
+reset_log
+run_watch "$FIX/events-blocked.jsonl"
+if [ "$(wc -l <"$TMP/notice.log")" = "1" ]; then
+	ok "blocked event produces exactly one notice (duplicates are debounced)"
+else
+	not_ok "blocked event produces exactly one notice" "$(cat "$TMP/notice.log")"
+fi
+
+# 2. the notice names the pending command, not just the state
+if grep -q 'podman run -d --name p3-c1' "$TMP/notice.log"; then
+	ok "blocked notice carries the pending command"
+else
+	not_ok "blocked notice carries the pending command" "$(cat "$TMP/notice.log")"
+fi
+
+# 3. the numbered options are translated, so the Orc can answer without reading the pane
+if grep -q 'opts: 1=yes 2=yes-conv 3=yes-persist 4=no' "$TMP/notice.log"; then
+	ok "blocked notice carries translated options (1=yes 2=yes-conv 3=yes-persist 4=no)"
+else
+	not_ok "blocked notice carries translated options" "$(grep -o 'opts:.*' "$TMP/notice.log" || cat "$TMP/notice.log")"
+fi
+
+# 4. a pane that is idle at startup is not news
+reset_log
+run_watch "$FIX/events-idle.jsonl"
+if grep -q IDLE "$TMP/notice.log"; then
+	lines=$(grep -c IDLE "$TMP/notice.log")
+else
+	lines=0
+fi
+if [ "$lines" = "1" ]; then
+	ok "idle notifies once, only for the idle that follows working"
+else
+	not_ok "idle notifies once, only after working" "IDLE notices=$lines (want 1): $(cat "$TMP/notice.log")"
+fi
+
+# 5. the first event of a run is never an idle notice
+reset_log
+printf '{"data":{"pane_id":"wG:p2M","agent":"agy","agent_status":"idle"}}\n' >"$TMP/idle-only.jsonl"
+run_watch "$TMP/idle-only.jsonl"
+if [ ! -s "$TMP/notice.log" ]; then
+	ok "idle-at-start produces no notice"
+else
+	not_ok "idle-at-start produces no notice" "$(cat "$TMP/notice.log")"
+fi
+
+# 6. dedupe holds within the debounce window even across replayed duplicates
+reset_log
+DEBOUNCE=60 run_watch "$FIX/events-blocked.jsonl"
+if [ "$(wc -l <"$TMP/notice.log")" = "1" ]; then
+	ok "identical blocked reason inside the debounce window is not repeated"
+else
+	not_ok "identical blocked reason inside debounce window is not repeated" "$(cat "$TMP/notice.log")"
+fi
+
+# 7. a failing notice does not kill the watcher
+reset_log
+FAIL_NOTICE=1 run_watch "$FIX/events-notice-fail.jsonl"
+if [ "$(wc -l <"$TMP/notice.log")" = "2" ] && [ -s "$TMP/out.log" ]; then
+	ok "a failing notice is logged and the watch continues to the next event"
+else
+	not_ok "a failing notice does not stop the watch" "notices=$(wc -l <"$TMP/notice.log") out=$(cat "$TMP/out.log") err=$(tail -2 "$TMP/err.log")"
+fi
+
+# 8. the Orc pane and excluded panes are never watched
+reset_log
+run_watch "$FIX/events-blocked.jsonl" --exclude wG:p2K
+if [ ! -s "$TMP/notice.log" ]; then
+	ok "--exclude suppresses notices for that pane"
+else
+	not_ok "--exclude suppresses notices for that pane" "$(cat "$TMP/notice.log")"
+fi
+
+# 9. an unreadable pane still yields a blocked notice, marked as such
+reset_log
+READ_FIXTURE="$TMP/does-not-exist.txt" run_watch "$FIX/events-blocked.jsonl"
+if grep -q 'reason unavailable (capture failed' "$TMP/notice.log"; then
+	ok "an unreadable pane still produces a notice, saying the reason is unavailable"
+else
+	not_ok "an unreadable pane still produces a notice" "$(cat "$TMP/notice.log")"
+fi
+
+# A non-blocking usability check: the CLI must document itself.
+if python3 "$WATCH" --help 2>&1 | grep -q 'blocked,done,idle'; then
+	:
+else
+	printf '# note: --help does not mention the default notify set\n' >&2
+fi
+
+if [ "$fail" -gt 0 ]; then
+	printf '# %d of %d failed\n' "$fail" "$count"
+	exit 1
+fi
+printf '# all %d passed\n' "$count"

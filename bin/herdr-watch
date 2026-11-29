@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""herdr-watch — the Orc's ear.
+
+herdr already knows when a pane is blocked, idle or done. This process does not
+poll and no agent has to remember to report: it subscribes to the herdr socket
+API and, on a state transition that matters, wakes the Orc through orc-notice.
+
+Protocol facts, verified against herdr protocol 22 (`herdr api schema --json`):
+
+  * newline-delimited JSON, one object per line, in both directions
+  * request:   {"id": "<any>", "method": "<name>", "params": {...}}
+  * reply:     {"id": "<same>", "result": {...}} or {"id": "<same>", "error": {...}}
+  * events:    {"event": "pane.agent_status_changed",
+                "data": {"pane_id": "...", "agent": "agy", "agent_status": "blocked",
+                         "workspace_id": "..."}}
+    PaneAgentStatusChangedEvent.required is ["pane_id", "workspace_id",
+    "agent_status"], so the state is in `data.agent_status`, not in `state`.
+  * `pane.agent_status_changed` REQUIRES `pane_id` in the subscription. A bare
+    {"type": ...} is rejected with `invalid_request: missing field pane_id`.
+    One subscription per connection; multiplexing several on one socket breaks
+    the pipe mid-handshake.
+  * `pane.agent_detected` and `pane.created` are GLOBAL subscriptions (no
+    pane_id). They are the only way to notice a pane that was opened after this
+    process started, without polling — the second connection below uses them.
+
+Why a blocked notice carries the command: `blocked` in herdr means the agent is
+sitting on an approval or question dialog, so the agent cannot report anything
+itself. A notice that says only "went blocked" makes the Orc open the pane to
+learn what it is waiting for; a notice that carries the pending command and the
+numbered options lets the Orc answer immediately with `herdr agent send-keys`.
+
+Usage:
+  herdr-watch                                   # watch every agent pane, forever
+  herdr-watch --print-only --seconds 30         # observe only, bounded
+  herdr-watch --notify blocked,done,idle        # default: blocked,done,idle
+  herdr-watch --exclude wG:p2M --debounce 20
+  herdr-watch --replay-file events.jsonl --print-only   # tests, no socket
+
+Exit: 0 clean stop (SIGTERM/SIGINT/--seconds), 2 bad usage, 3 subscription
+refused, 4 the herdr socket is unreachable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+DEFAULT_SOCKET = "~/.config/herdr/herdr.sock"
+DEFAULT_NOTICE = "~/.local/bin/orc-notice"
+DEBOUNCE_SECONDS = 20.0
+MIN_REPEAT_SECONDS = 20.0
+REASON_LINES = 30
+
+STOP = threading.Event()
+SEEN: dict[str, str] = {}            # pane_id -> last observed status
+LAST_NOTIFY: dict[str, float] = {}   # "pane|kind|reason" -> monotonic ts
+LOCK = threading.Lock()
+
+OPTION_PATTERNS = (
+    (re.compile(r"yes,?\s+run command|^yes$", re.I), "yes"),
+    (re.compile(r"always allow.*(conversation|this conversation)", re.I), "yes-conv"),
+    (re.compile(r"persist to settings", re.I), "yes-persist"),
+    (re.compile(r"cancel|^no$", re.I), "no"),
+)
+
+
+def log(msg: str) -> None:
+    print(f"herdr-watch: {msg}", file=sys.stderr, flush=True)
+
+
+def emit(msg: str) -> None:
+    print(msg, flush=True)
+
+
+# --------------------------------------------------------------------------- io
+
+
+class Rpc:
+    """One socket, one outstanding request. herdr replies per request id."""
+
+    def __init__(self, path: str, timeout: float = 8.0) -> None:
+        self.path = path
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        self.sock.connect(path)
+        self.buf = b""
+
+    def call(self, req_id: str, method: str, params: dict) -> dict:
+        self.sock.sendall(
+            (json.dumps({"id": req_id, "method": method, "params": params}) + "\n").encode()
+        )
+        while b"\n" not in self.buf:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise EOFError(f"connection closed during {method}")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        while not line.strip():
+            while b"\n" not in self.buf:
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    raise EOFError(f"connection closed during {method}")
+                self.buf += chunk
+            line, self.buf = self.buf.split(b"\n", 1)
+        return json.loads(line)
+
+    def stream(self):
+        """Yield frames until the peer closes the connection."""
+        self.sock.settimeout(None)
+        while not STOP.is_set():
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise EOFError("server closed the socket")
+            self.buf += chunk
+            while b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                if line.strip():
+                    yield json.loads(line)
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------------ pane state
+
+
+def agent_list(path: str) -> list[dict]:
+    """Every known agent with its current status. pane.list has no status field."""
+    rpc = Rpc(path)
+    try:
+        out = rpc.call("agents", "agent.list", {})
+    finally:
+        rpc.close()
+    if "error" in out:
+        raise RuntimeError(f"agent.list failed: {out['error']}")
+    return out.get("result", {}).get("agents", [])
+
+
+def _read_once(path: str, pane_id: str, source: str, lines: int) -> str:
+    rpc = Rpc(path)
+    try:
+        out = rpc.call(f"read-{pane_id}", "pane.read",
+                       {"pane_id": pane_id, "source": source, "format": "text",
+                        "lines": lines, "strip_ansi": True})
+    finally:
+        rpc.close()
+    if "error" in out:
+        raise RuntimeError(f"pane.read failed: {out['error']}")
+    # The reply nests the payload: {"result": {"type": "pane_read", "read": {...}}}
+    payload = out.get("result", {})
+    payload = payload.get("read") or payload
+    return payload.get("text", "") or ""
+
+
+def read_pane(path: str, pane_id: str, lines: int, want_marker: bool = False) -> str:
+    """Pane text, via the socket. HERDR_WATCH_READ_FIXTURE bypasses the socket so
+    the blocked-reason extractor can be tested without herdr.
+
+    A dialog can be taller than the viewport, so `visible` alone sometimes shows
+    only the buttons and not the command. When the caller needs the marker line,
+    fall back to `recent`, which includes what scrolled off.
+    """
+    fixture = os.environ.get("HERDR_WATCH_READ_FIXTURE", "")
+    if fixture:
+        with open(fixture, encoding="utf-8") as fh:
+            return fh.read()
+    text = _read_once(path, pane_id, "visible", lines)
+    if want_marker and "requesting permission" not in text.lower():
+        try:
+            wider = _read_once(path, pane_id, "recent", max(lines, 80))
+        except Exception:  # noqa: BLE001 - the narrow read is still usable
+            return text
+        if "requesting permission" in wider.lower():
+            return wider
+    return text
+
+
+# ---------------------------------------------------------- blocked extraction
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def blocked_reason(path: str, pane_id: str, lines: int = REASON_LINES) -> str:
+    """A single decision-useful line: the pending command plus the options.
+
+    herdr's own dialog text is the only reliable source, so this reads the pane.
+    If the read or the parse fails the notice still fires, saying so — a blocked
+    pane that reports nothing is the failure we are here to remove.
+    """
+    try:
+        text = read_pane(path, pane_id, lines, want_marker=True)
+    except Exception as exc:  # noqa: BLE001 - never lose the notice over a read error
+        return f"reason unavailable (capture failed: {exc})"
+
+    raw = [ln.rstrip() for ln in text.splitlines()]
+    command: list[str] = []
+    capture = False
+    for line in raw:
+        stripped = line.strip()
+        if "requesting permission for" in stripped.lower():
+            capture = True
+            continue
+        if capture:
+            if re.match(r"^>?\s*\d+\.\s", stripped) or "run this command?" in stripped.lower():
+                break
+            if stripped:
+                command.append(stripped)
+
+    options: list[str] = []
+    for line in raw:
+        m = re.match(r"^\s*>?\s*(\d+)\.\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        label = m.group(2)
+        mapped = None
+        for pattern, alias in OPTION_PATTERNS:
+            if pattern.search(label):
+                mapped = alias
+                break
+        if mapped is None:
+            opt = int(m.group(1))
+            if opt >= 3 and re.match(r"yes,? and always allow", label, re.I):
+                mapped = "yes-persist"   # the persist variant, truncated by the terminal
+        options.append(f"{m.group(1)}={mapped or _shorten(label, 24)}")
+
+    parts: list[str] = []
+    if command:
+        parts.append(_shorten(" ; ".join(command), 240))
+    if options:
+        parts.append("opts: " + " ".join(options))
+    if not parts:
+        tail = [ln.strip() for ln in raw if ln.strip()][-3:]
+        parts.append(_shorten(" | ".join(tail), 240) or "reason unavailable (empty capture)")
+    return " | ".join(parts)
+
+
+# ------------------------------------------------------------------- notify
+
+
+def notify(kind: str, pane_id: str, agent: str, body: str) -> None:
+    notice = os.environ.get("ORC_NOTICE", os.path.expanduser(DEFAULT_NOTICE))
+    if not os.path.exists(notice):
+        log(f"{notice} missing; no {kind} notice sent for {pane_id}")
+        return
+    payload = f"{kind} {pane_id} ({agent or '?'}) :: {body}"
+    env = dict(os.environ)
+    # The watcher is not a pane. Name it in the notice instead of shipping
+    # "unknown-pane" and making the Orc wonder who is talking.
+    env.setdefault("HERDR_PANE_ID", "watcher")
+    try:
+        proc = subprocess.run([notice, kind.lower(), payload], env=env, timeout=30,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+        if proc.returncode != 0:
+            log(f"notice exited {proc.returncode} for {pane_id}: "
+                f"{proc.stderr.decode(errors='replace').strip()[:200]}")
+    except Exception as exc:  # noqa: BLE001 - a failed notice must not stop the watch
+        log(f"notice failed for {pane_id}: {exc}")
+
+
+def should_notify(pane_id: str, state: str, prev: str | None, reason: str,
+                  notify_states: set[str], debounce: float) -> bool:
+    if state not in notify_states:
+        return False
+    if state == "idle" and prev != "working":
+        # A pane that was already idle at startup, or that stays idle, is not news.
+        return False
+    key = f"{pane_id}|{state}|{reason}"
+    now = time.monotonic()
+    with LOCK:
+        last = LAST_NOTIFY.get(key)
+        if last is not None and (now - last) < max(debounce, MIN_REPEAT_SECONDS):
+            return False
+        LAST_NOTIFY[key] = now
+    return True
+
+
+# --------------------------------------------------------------- state file
+
+
+def state_path() -> str:
+    base = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
+    return os.path.join(base, "herdr-watch", "state.json")
+
+
+def load_state(disabled: bool) -> None:
+    if disabled:
+        return
+    try:
+        with open(state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return
+    for pane, state in (data.get("seen") or {}).items():
+        SEEN[pane] = str(state)
+    log(f"state loaded: {len(SEEN)} pane(s) known")
+
+
+def save_state(disabled: bool) -> None:
+    if disabled:
+        return
+    path = state_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"seen": SEEN, "saved_at": int(time.time())}, fh)
+        os.replace(tmp, path)
+    except OSError as exc:
+        log(f"state not saved: {exc}")
+
+
+# ------------------------------------------------------------------- watching
+
+
+def handle_event(panel: dict, args, notify_states: set[str]) -> None:
+    pane_id = panel.get("pane_id") or ""
+    state = (panel.get("agent_status") or "").lower()
+    agent = panel.get("agent") or "?"
+    if not pane_id or not state:
+        return
+    if pane_id in args.exclude or pane_id == args.orc_pane:
+        return
+    if args.include and pane_id not in args.include:
+        return
+
+    with LOCK:
+        prev = SEEN.get(pane_id)
+        SEEN[pane_id] = state
+    emit(f"{time.strftime('%H:%M:%S')} {pane_id} {state} {agent}")
+    save_state(args.no_state)
+
+    reason = ""
+    if state == "blocked":
+        reason = blocked_reason(args.socket, pane_id, args.reason_lines)
+    elif state == "done":
+        try:
+            tail = [ln.strip() for ln in
+                    read_pane(args.socket, pane_id, 12).splitlines() if ln.strip()]
+            reason = _shorten(tail[-1], 160) if tail else ""
+        except Exception:  # noqa: BLE001 - the notice matters more than the tail
+            reason = ""
+    if not should_notify(pane_id, state, prev, reason, notify_states, args.debounce):
+        return
+    if not args.print_only:
+        notify(state.upper() if state != "idle" else "IDLE", pane_id, agent, reason or "turn ended")
+
+
+def watch_pane(pane_id: str, args, notify_states: set[str]) -> int:
+    while not STOP.is_set():
+        rpc = None
+        try:
+            rpc = Rpc(args.socket)
+            out = rpc.call(f"sub-{pane_id}", "events.subscribe",
+                           {"subscriptions": [{"type": "pane.agent_status_changed",
+                                               "pane_id": pane_id}]})
+            if "error" in out:
+                log(f"{pane_id}: subscription refused: {out['error']}")
+                return 3
+            for frame in rpc.stream():
+                data = frame.get("data") or {}
+                if not data:
+                    continue
+                data.setdefault("pane_id", pane_id)
+                handle_event(data, args, notify_states)
+        except Exception as exc:  # noqa: BLE001 - reconnect, never die silently
+            if STOP.is_set():
+                return 0
+            log(f"{pane_id}: {exc}; reconnecting")
+            # herdr may have restarted: a status stream that died is not a status
+            # change, so nothing is re-notified, only re-subscribed.
+            time.sleep(2)
+        finally:
+            if rpc is not None:
+                rpc.close()
+    return 0
+
+
+def resolve_orc_pane(agents: list[dict], fallback: str) -> str:
+    """The Orc is discovered, never assumed: pane ids move between sessions.
+
+    Order: $ORC_PANE (already handled by the caller) -> agent named "orc" ->
+    the single pi agent in the session. Ambiguity is reported, not guessed.
+    """
+    if fallback:
+        return fallback
+    named = [a for a in agents if a.get("agent") == "pi" and (a.get("name") or "") == "orc"]
+    if len(named) == 1:
+        return named[0]["pane_id"]
+    pis = [a for a in agents if a.get("agent") == "pi"]
+    if len(pis) == 1:
+        return pis[0]["pane_id"]
+    if len(pis) > 1:
+        log("several pi panes and none named orc: " +
+            ", ".join(f"{a['pane_id']}({a.get('name') or '-'})" for a in pis) +
+            "; set ORC_PANE to exclude the right one")
+    return ""
+
+
+def watch_new_panes(args, notify_states: set[str], threads: dict[str, threading.Thread]) -> int:
+    """Global connection: learns about panes opened after startup (no polling)."""
+    while not STOP.is_set():
+        rpc = None
+        try:
+            rpc = Rpc(args.socket)
+            out = rpc.call("sub-new", "events.subscribe",
+                           {"subscriptions": [{"type": "pane.agent_detected"},
+                                              {"type": "pane.created"}]})
+            if "error" in out:
+                log(f"new-pane subscription refused: {out['error']}")
+                return 3
+            for frame in rpc.stream():
+                pane_id = (frame.get("data") or {}).get("pane_id")
+                if not pane_id:
+                    continue
+                with LOCK:
+                    known = pane_id in threads
+                if known:
+                    continue
+                try:
+                    agents = agent_list(args.socket)
+                except Exception as exc:  # noqa: BLE001
+                    log(f"new pane {pane_id} not registered: {exc}")
+                    continue
+                if not any(a.get("pane_id") == pane_id and a.get("agent") for a in agents):
+                    continue
+                log(f"new agent pane {pane_id}; subscribing")
+                t = threading.Thread(target=watch_pane, args=(pane_id, args, notify_states),
+                                     daemon=True)
+                with LOCK:
+                    threads[pane_id] = t
+                t.start()
+                emit(f"{time.strftime('%H:%M:%S')} {pane_id} discovered")
+        except Exception as exc:  # noqa: BLE001
+            if STOP.is_set():
+                return 0
+            log(f"new-pane watcher: {exc}; reconnecting")
+            time.sleep(2)
+        finally:
+            if rpc is not None:
+                rpc.close()
+    return 0
+
+
+def replay(path: str, args, notify_states: set[str]) -> int:
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            frame = json.loads(line)
+            panel = frame.get("data") or frame
+            handle_event(panel, args, notify_states)
+    return 0
+
+
+# ---------------------------------------------------------------------- main
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="herdr-watch",
+        description="Subscribe to herdr agent state changes and wake the Orc on the ones that matter.",
+    )
+    ap.add_argument("--socket", default=os.environ.get("HERDR_SOCKET_PATH",
+                                                       os.path.expanduser(DEFAULT_SOCKET)))
+    ap.add_argument("--notify", default="blocked,done,idle",
+                    help="states that wake the Orc (default: blocked,done,idle)")
+    ap.add_argument("--print-only", action="store_true", help="never wake the Orc")
+    ap.add_argument("--seconds", type=float, default=0.0, help="stop after N seconds (0 = forever)")
+    ap.add_argument("--include", default="", help="comma-separated pane ids to watch (default: all)")
+    ap.add_argument("--exclude", default="", help="comma-separated pane ids to ignore")
+    ap.add_argument("--orc-pane", default=os.environ.get("ORC_PANE", ""),
+                    help="pane id of the Orc, never watched (default: $ORC_PANE)")
+    ap.add_argument("--debounce", type=float, default=DEBOUNCE_SECONDS,
+                    help=f"min seconds between identical notices (floor {MIN_REPEAT_SECONDS:.0f}s)")
+    ap.add_argument("--reason-lines", type=int, default=REASON_LINES,
+                    help="how many pane lines to read when blocked")
+    ap.add_argument("--no-state", action="store_true",
+                    help="do not read or write the persisted state file (tests)")
+    ap.add_argument("--replay-file", default="",
+                    help="feed events from a JSONL file instead of the socket (tests)")
+    args = ap.parse_args(argv)
+    args.include = {p.strip() for p in args.include.split(",") if p.strip()}
+    args.exclude = {p.strip() for p in args.exclude.split(",") if p.strip()}
+    return args
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    notify_states = set() if args.print_only else {
+        s.strip().lower() for s in args.notify.split(",") if s.strip()
+    }
+    if args.orc_pane:
+        args.exclude.add(args.orc_pane)
+
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGINT, lambda *_: STOP.set())
+
+    load_state(args.no_state)
+
+    if args.replay_file:
+        return replay(args.replay_file, args, notify_states)
+
+    try:
+        agents = agent_list(args.socket)
+    except (OSError, RuntimeError) as exc:
+        log(f"cannot reach {args.socket}: {exc}")
+        return 4
+
+    orc = resolve_orc_pane(agents, args.orc_pane)
+    if orc:
+        args.exclude.add(orc)
+        log(f"orc pane excluded from watching: {orc}")
+
+    # A pane that is already blocked at startup never produces an event: events
+    # announce changes. Without this sweep, restarting the watcher silently
+    # forgets every request that is still waiting for an answer.
+    for agent in agents:
+        pane_id = agent.get("pane_id") or ""
+        if not pane_id or pane_id in args.exclude:
+            continue
+        if (agent.get("agent_status") or "") != "blocked":
+            continue
+        with LOCK:
+            already = SEEN.get(pane_id) == "blocked"
+        if already:
+            continue
+        reason = blocked_reason(args.socket, pane_id, args.reason_lines)
+        with LOCK:
+            SEEN[pane_id] = "blocked"
+        emit(f"{time.strftime('%H:%M:%S')} {pane_id} blocked (at startup) {agent.get('agent') or '?'}")
+        if not args.print_only and should_notify(pane_id, "blocked", None, reason,
+                                                 notify_states, args.debounce):
+            notify("BLOCKED", pane_id, agent.get("agent") or "?", reason)
+
+    threads: dict[str, threading.Thread] = {}
+    for agent in agents:
+        pane_id = agent.get("pane_id") or ""
+        if not pane_id or not agent.get("agent"):
+            continue
+        if pane_id in args.exclude or (args.include and pane_id not in args.include):
+            continue
+        with LOCK:
+            SEEN.setdefault(pane_id, (agent.get("agent_status") or "unknown").lower())
+        t = threading.Thread(target=watch_pane, args=(pane_id, args, notify_states), daemon=True)
+        threads[pane_id] = t
+        t.start()
+
+    log(f"watching {len(threads)} pane(s): {' '.join(sorted(threads))} | "
+        f"notify: {','.join(sorted(notify_states)) if notify_states else 'print only'}")
+    save_state(args.no_state)
+
+    if not args.include:
+        threading.Thread(target=watch_new_panes, args=(args, notify_states, threads),
+                         daemon=True).start()
+
+    deadline = time.monotonic() + args.seconds if args.seconds > 0 else None
+    try:
+        while not STOP.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            STOP.wait(0.5)
+    except KeyboardInterrupt:
+        pass
+    STOP.set()
+    save_state(args.no_state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

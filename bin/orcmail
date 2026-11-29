@@ -1,0 +1,779 @@
+#!/usr/bin/env bash
+# orcmail — dynamic file-based mail and notification bridge between Herdr agent panes and Orc
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+STATE_DIR="${ORCMAIL_STATE_DIR:-$REPO_DIR/state}"
+INBOX_DIR="$STATE_DIR/inbox"
+OUTBOX_DIR="$STATE_DIR/outbox"
+ARCHIVE_DIR="$STATE_DIR/archive"
+mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR"
+
+HERDR_BIN="${HERDR_BIN_PATH:-$(which herdr 2>/dev/null || echo /home/djs/.local/bin/herdr)}"
+
+# ------------------------------------------------------------------------------
+# Helpers & Herdr API Abstraction (with test command overrides)
+# ------------------------------------------------------------------------------
+call_herdr_pane_list() {
+    if [ -n "${HERDR_PANE_LIST_CMD:-}" ]; then
+        bash -c "$HERDR_PANE_LIST_CMD"
+    else
+        "$HERDR_BIN" pane list
+    fi
+}
+
+call_herdr_agent_get() {
+    local target="$1"
+    if [ -n "${HERDR_AGENT_GET_CMD:-}" ]; then
+        bash -c "$HERDR_AGENT_GET_CMD" "_" "$target"
+    else
+        "$HERDR_BIN" agent get "$target"
+    fi
+}
+
+call_herdr_agent_prompt() {
+    local target="$1"
+    local text="$2"
+    if [ -n "${HERDR_AGENT_PROMPT_CMD:-}" ]; then
+        bash -c "$HERDR_AGENT_PROMPT_CMD" "_" "$target" "$text"
+    else
+        "$HERDR_BIN" agent prompt "$target" "$text"
+    fi
+}
+
+call_herdr_status() {
+    local target="$1"
+    if [ -n "${HERDR_STATUS_CMD:-}" ]; then
+        bash -c "$HERDR_STATUS_CMD" "_" "$target"
+    else
+        local res
+        res="$(call_herdr_agent_get "$target" 2>/dev/null || true)"
+        if command -v jq >/dev/null 2>&1; then
+            echo "$res" | jq -r '.result.agent.agent_status // empty'
+        else
+            echo "$res" | sed -n 's/.*"agent_status":"\([^"]*\)".*/\1/p'
+        fi
+    fi
+}
+
+call_herdr_send_esc() {
+    local target="$1"
+    if [ -n "${HERDR_SEND_ESC_CMD:-}" ]; then
+        bash -c "$HERDR_SEND_ESC_CMD" "_" "$target"
+    else
+        "$HERDR_BIN" agent send-keys "$target" esc
+    fi
+}
+
+call_herdr_send_keys() {
+    local target="$1"; shift
+    if [ -n "${HERDR_SEND_KEYS_CMD:-}" ]; then
+        bash -c "$HERDR_SEND_KEYS_CMD" "_" "$target" "$@"
+    else
+        "$HERDR_BIN" agent send-keys "$target" "$@"
+    fi
+}
+
+extract_field() {
+    local json="$1"
+    local field="$2"
+    if command -v jq >/dev/null 2>&1; then
+        echo "$json" | jq -r ".result.agent.${field} // .result.pane.${field} // .${field} // empty"
+    else
+        echo "$json" | sed -n "s/.*\"${field}\":\"\\([^\"]*\\)\".*/\\1/p"
+    fi
+}
+
+slugify() {
+    echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g' | sed -E 's/^-+|-+$//g' | cut -c 1-40
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: whoami
+# ------------------------------------------------------------------------------
+cmd_whoami() {
+    local from_override=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from) from_override="$2"; shift 2 ;;
+            --from=*) from_override="${1#*=}"; shift ;;
+            *) shift ;;
+        esac
+    done
+
+    if [ -n "$from_override" ]; then
+        echo "$from_override"
+        return 0
+    fi
+
+    local pane="${HERDR_PANE_ID:-}"
+    if [ -z "$pane" ]; then
+        echo "orcmail: identitas diri tidak dapat ditemukan; jalankan di dalam pane herdr atau pakai --from" >&2
+        return 2
+    fi
+
+    # Validate with herdr agent get
+    local agent_json
+    agent_json="$(call_herdr_agent_get "$pane" 2>/dev/null || true)"
+    if [ -z "$agent_json" ] || echo "$agent_json" | grep -q '"error"'; then
+        echo "orcmail: identitas diri '$pane' gagal divalidasi via herdr agent get; jalankan di dalam pane herdr atau pakai --from" >&2
+        return 2
+    fi
+
+    echo "$pane"
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: orc [--explain]
+# ------------------------------------------------------------------------------
+cmd_orc() {
+    local explain=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --explain) explain=1; shift ;;
+            *) shift ;;
+        esac
+    done
+
+    # (a) Check ORC_PANE if set, valid, and agent is pi
+    if [ -n "${ORC_PANE:-}" ]; then
+        local get_res
+        get_res="$(call_herdr_agent_get "$ORC_PANE" 2>/dev/null || true)"
+        if [ -n "$get_res" ] && ! echo "$get_res" | grep -q '"error"'; then
+            local agent_kind
+            agent_kind="$(extract_field "$get_res" "agent")"
+            if [ "$agent_kind" = "pi" ]; then
+                [ "$explain" -eq 1 ] && echo "jalur: env:ORC_PANE ($ORC_PANE divalidasi via herdr agent get, agent=pi)"
+                echo "$ORC_PANE"
+                return 0
+            elif [ "$explain" -eq 1 ]; then
+                echo "kandidat ditolak: ORC_PANE=$ORC_PANE bukan agent pi (agent=$agent_kind)" >&2
+            fi
+        elif [ "$explain" -eq 1 ]; then
+            echo "kandidat ditolak: ORC_PANE=$ORC_PANE tidak ditemukan di herdr" >&2
+        fi
+    fi
+
+    # (b) Check stable name 'orc' via herdr agent get orc
+    local orc_res
+    orc_res="$(call_herdr_agent_get "orc" 2>/dev/null || true)"
+    if [ -n "$orc_res" ] && ! echo "$orc_res" | grep -q '"error"'; then
+        local orc_agent
+        orc_agent="$(extract_field "$orc_res" "agent")"
+        if [ "$orc_agent" = "pi" ]; then
+            [ "$explain" -eq 1 ] && echo "jalur: name:orc (nama stabil 'orc' divalidasi via herdr agent get orc, agent=pi)"
+            echo "orc"
+            return 0
+        elif [ "$explain" -eq 1 ]; then
+            echo "kandidat ditolak: target 'orc' bukan agent pi (agent=$orc_agent)" >&2
+        fi
+    elif [ "$explain" -eq 1 ]; then
+        echo "info: herdr agent get orc tidak menemukan target 'orc', mencoba pemindaian seluruh pane..." >&2
+    fi
+
+    # (c) Scan all panes across all workspaces for .agent == "pi"
+    local pane_list
+    pane_list="$(call_herdr_pane_list 2>/dev/null || true)"
+    if [ -z "$pane_list" ] || echo "$pane_list" | grep -q '"error"'; then
+        echo "orcmail: gagal memanggil herdr pane list untuk memindai agen Orc" >&2
+        return 2
+    fi
+
+    local candidates
+    if command -v jq >/dev/null 2>&1; then
+        candidates="$(echo "$pane_list" | jq -c '.result.panes[] | select(.agent == "pi")' 2>/dev/null || true)"
+    else
+        candidates="$(echo "$pane_list" | grep -o '{"agent":"pi"[^}]*}' || true)"
+    fi
+
+    local count
+    if [ -z "$candidates" ]; then
+        count=0
+    else
+        count="$(echo "$candidates" | grep -c . || echo 0)"
+    fi
+
+    if [ "$count" -eq 1 ]; then
+        local target_id
+        if command -v jq >/dev/null 2>&1; then
+            target_id="$(echo "$candidates" | jq -r '.pane_id')"
+        else
+            target_id="$(echo "$candidates" | sed -n 's/.*"pane_id":"\([^"]*\)".*/\1/p')"
+        fi
+        [ "$explain" -eq 1 ] && echo "jalur: scan:single_pi (ditemukan tepat 1 agen pi: $target_id)"
+        echo "$target_id"
+        return 0
+    elif [ "$count" -gt 1 ]; then
+        echo "orcmail: ambigu: ditemukan $count agen 'pi'; JANGAN menebak. Setel ORC_PANE untuk memilih salah satu." >&2
+        echo "Kandidat yang ditemukan:" >&2
+        printf "%-10s %-12s %-12s %-25s\n" "PANE_ID" "NAME" "LABEL" "CWD" >&2
+        printf "%-10s %-12s %-12s %-25s\n" "-------" "----" "-----" "---" >&2
+        if command -v jq >/dev/null 2>&1; then
+            echo "$candidates" | jq -r '[.pane_id, (.name // "-"), (.label // "-"), (.cwd // "-")] | @tsv' | while IFS=$'\t' read -r pid nm lbl cwd; do
+                printf "%-10s %-12s %-12s %-25s\n" "$pid" "$nm" "$lbl" "$cwd" >&2
+            done
+        fi
+        return 2
+    else
+        echo "orcmail: tidak ada agen 'pi' yang ditemukan di herdr pane list" >&2
+        return 2
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: report / ask
+# ------------------------------------------------------------------------------
+cmd_post() {
+    local kind="$1"; shift
+    local subject="${1:-}"
+    if [ -z "$subject" ]; then
+        echo "orcmail $kind: subjek wajib diisi" >&2
+        echo "Usage: orcmail $kind <subjek> [--file F | --text T | stdin] [--no-notify] [--from P]" >&2
+        return 2
+    fi
+    shift
+
+    local file_arg=""
+    local text_arg=""
+    local no_notify=0
+    local from_arg=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --file) file_arg="$2"; shift 2 ;;
+            --file=*) file_arg="${1#*=}"; shift ;;
+            --text) text_arg="$2"; shift 2 ;;
+            --text=*) text_arg="${1#*=}"; shift ;;
+            --no-notify) no_notify=1; shift ;;
+            --from) from_arg="$2"; shift 2 ;;
+            --from=*) from_arg="${1#*=}"; shift ;;
+            *) echo "orcmail $kind: opsi tidak dikenal: $1" >&2; return 2 ;;
+        esac
+    done
+
+    # Resolve sender identity
+    local from_pane
+    if [ -n "$from_arg" ]; then
+        from_pane="$from_arg"
+    else
+        from_pane="$(cmd_whoami)" || return $?
+    fi
+
+    # Read body
+    local body=""
+    if [ -n "$file_arg" ]; then
+        if [ ! -f "$file_arg" ]; then
+            echo "orcmail $kind: file tidak ditemukan: $file_arg" >&2
+            return 1
+        fi
+        body="$(cat "$file_arg")"
+    elif [ -n "$text_arg" ]; then
+        body="$text_arg"
+    elif [ ! -t 0 ]; then
+        body="$(cat)"
+    else
+        body="(empty $kind)"
+    fi
+
+    local from_name=""
+    local get_sender
+    get_sender="$(call_herdr_agent_get "$from_pane" 2>/dev/null || true)"
+    if [ -n "$get_sender" ]; then
+        from_name="$(extract_field "$get_sender" "name")"
+        [ -z "$from_name" ] && from_name="$(extract_field "$get_sender" "label")"
+    fi
+    [ -z "$from_name" ] && from_name="-"
+
+    local ts_file ts_iso slug target_filename target_path
+    ts_file="$(date -u +"%Y%m%d_%H%M%S")"
+    ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    slug="$(slugify "$subject")"
+    [ -z "$slug" ] && slug="$kind"
+    local pane_slug="${from_pane//:/-}"
+    target_filename="${ts_file}-${pane_slug}-${slug}.md"
+    target_path="$INBOX_DIR/$target_filename"
+
+    # Write inbox message
+    cat > "$target_path" <<EOF
+---
+from_pane: ${from_pane}
+from_name: ${from_name}
+ts: ${ts_iso}
+kind: ${kind}
+subject: ${subject}
+cwd: $(pwd)
+---
+${body}
+EOF
+
+    local abs_path
+    abs_path="$(readlink -f "$target_path" 2>/dev/null || realpath "$target_path")"
+
+    if [ "$no_notify" -eq 1 ]; then
+        echo "$abs_path"
+        return 0
+    fi
+
+    # Send notification to Orc
+    local orc_target
+    orc_target="$(cmd_orc)" || {
+        echo "orcmail $kind: pesan ditulis ke $abs_path tetapi gagal menemukan Orc untuk notifikasi" >&2
+        return 2
+    }
+
+    local notify_msg="MAIL ${abs_path} :: ${kind} :: ${subject} :: from ${from_pane}"
+    local prompt_res
+    prompt_res="$(call_herdr_agent_prompt "$orc_target" "$notify_msg" 2>&1 || true)"
+    if echo "$prompt_res" | grep -q '"error"'; then
+        echo "orcmail $kind: notifikasi gagal terkirim ke '$orc_target': $prompt_res" >&2
+        return 1
+    fi
+    echo "$prompt_res" >&2
+
+    echo "$abs_path"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: order <target> [--file F | --text T | stdin] [--deliver=auto|never]
+# ------------------------------------------------------------------------------
+cmd_order() {
+    local target="${1:-}"
+    if [ -z "$target" ]; then
+        echo "orcmail order: target pane wajib diisi" >&2
+        echo "Usage: orcmail order <target> [--file F | --text T | stdin] [--deliver=auto|never]" >&2
+        return 2
+    fi
+    shift
+
+    local file_arg=""
+    local text_arg=""
+    local deliver="auto"
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --file) file_arg="$2"; shift 2 ;;
+            --file=*) file_arg="${1#*=}"; shift ;;
+            --text) text_arg="$2"; shift 2 ;;
+            --text=*) text_arg="${1#*=}"; shift ;;
+            --deliver) deliver="$2"; shift 2 ;;
+            --deliver=*) deliver="${1#*=}"; shift ;;
+            --no-notify) deliver="never"; shift ;;
+            *) echo "orcmail order: opsi tidak dikenal: $1" >&2; return 2 ;;
+        esac
+    done
+
+    # Read body
+    local body=""
+    if [ -n "$file_arg" ]; then
+        if [ ! -f "$file_arg" ]; then
+            echo "orcmail order: file tidak ditemukan: $file_arg" >&2
+            return 1
+        fi
+        body="$(cat "$file_arg")"
+    elif [ -n "$text_arg" ]; then
+        body="$text_arg"
+    elif [ ! -t 0 ]; then
+        body="$(cat)"
+    else
+        body="(empty order)"
+    fi
+
+    local ts_file ts_iso target_slug target_filename target_path
+    ts_file="$(date -u +"%Y%m%d_%H%M%S")"
+    ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    target_slug="${target//:/-}"
+    target_filename="${ts_file}-${target_slug}.md"
+    target_path="$OUTBOX_DIR/$target_filename"
+
+    cat > "$target_path" <<EOF
+---
+to: ${target}
+ts: ${ts_iso}
+kind: order
+cwd: $(pwd)
+---
+${body}
+EOF
+
+    local abs_path
+    abs_path="$(readlink -f "$target_path" 2>/dev/null || realpath "$target_path")"
+
+    if [ "$deliver" = "never" ]; then
+        echo "$abs_path"
+        return 0
+    fi
+
+    # Delivery protocol
+    # Step 1: Check target status
+    local init_status
+    init_status="$(call_herdr_status "$target")"
+    if [ "$init_status" != "idle" ] && [ "$init_status" != "done" ]; then
+        echo "ORDER tertunda: pane '$target' berstatus '$init_status' (bukan idle/done). Outbox: $abs_path"
+        return 3
+    fi
+
+    # Step 2: Send prompt
+    local prompt_msg="ORDER ${abs_path} :: baca dan kerjakan, laporkan lewat orcmail report"
+    call_herdr_agent_prompt "$target" "$prompt_msg" >/dev/null 2>&1 || true
+
+    # Step 3: Verify transition to working within 5 seconds
+    local cur_status=""
+    local elapsed=0
+    while [ $elapsed -lt 5 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        cur_status="$(call_herdr_status "$target")"
+        if [ "$cur_status" = "working" ]; then
+            echo "ORDER terkirim dan diterima: pane '$target' beralih ke working. Outbox: $abs_path"
+            return 0
+        fi
+    done
+
+    # Step 4: If still not working, send esc, retry prompt, verify again (max 5s)
+    call_herdr_send_esc "$target" >/dev/null 2>&1 || true
+    sleep 1
+    call_herdr_agent_prompt "$target" "$prompt_msg" >/dev/null 2>&1 || true
+
+    elapsed=0
+    while [ $elapsed -lt 5 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        cur_status="$(call_herdr_status "$target")"
+        if [ "$cur_status" = "working" ]; then
+            echo "ORDER terkirim setelah pemulihan (esc): pane '$target' beralih ke working. Outbox: $abs_path"
+            return 0
+        fi
+    done
+
+    echo "ORDER gagal terkirim: pane '$target' tidak beralih ke working (status: '$cur_status'). Outbox: $abs_path" >&2
+    return 4
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: inbox [--unread]
+# ------------------------------------------------------------------------------
+cmd_inbox() {
+    shopt -s nullglob
+    local files=("$INBOX_DIR"/*.md)
+    shopt -u nullglob
+
+    if [ ${#files[@]} -eq 0 ]; then
+        echo "(inbox kosong)"
+        return 0
+    fi
+
+    printf "%-32s %-20s %-10s %-10s %-30s %s\n" "ID" "TS" "PANE" "KIND" "SUBJECT" "PATH"
+    printf "%-32s %-20s %-10s %-10s %-30s %s\n" "--" "--" "----" "----" "-------" "----"
+
+    for f in "${files[@]}"; do
+        local id="$(basename "$f" .md)"
+        local fm
+        fm="$(sed -n '/^---$/,/^---$/p' "$f")"
+        local ts pane kind subj
+        ts="$(echo "$fm" | grep '^ts:' | head -1 | sed 's/^ts:[[:space:]]*//')"
+        pane="$(echo "$fm" | grep '^from_pane:' | head -1 | sed 's/^from_pane:[[:space:]]*//')"
+        [ -z "$pane" ] && pane="$(echo "$fm" | grep '^pane:' | head -1 | sed 's/^pane:[[:space:]]*//')"
+        kind="$(echo "$fm" | grep '^kind:' | head -1 | sed 's/^kind:[[:space:]]*//')"
+        subj="$(echo "$fm" | grep '^subject:' | head -1 | sed 's/^subject:[[:space:]]*//')"
+        local abs_p
+        abs_p="$(readlink -f "$f" 2>/dev/null || realpath "$f")"
+        printf "%-32s %-20s %-10s %-10s %-30s %s\n" "$id" "${ts:-"-"}" "${pane:-"-"}" "${kind:-"-"}" "${subj:-"-"}" "$abs_p"
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: read <id|path>
+# ------------------------------------------------------------------------------
+cmd_read() {
+    local target="${1:-}"
+    if [ -z "$target" ]; then
+        echo "orcmail read: id atau path wajib diisi" >&2
+        return 2
+    fi
+
+    if [ -f "$target" ]; then
+        cat "$target"
+        return 0
+    fi
+
+    local found=""
+    for dir in "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR"; do
+        if [ -f "$dir/$target" ]; then
+            found="$dir/$target"
+            break
+        elif [ -f "$dir/${target}.md" ]; then
+            found="$dir/${target}.md"
+            break
+        fi
+    done
+
+    if [ -n "$found" ]; then
+        cat "$found"
+        return 0
+    fi
+
+    # Prefix search
+    shopt -s nullglob
+    local matches=("$INBOX_DIR"/*"$target"* "$OUTBOX_DIR"/*"$target"* "$ARCHIVE_DIR"/*"$target"*)
+    shopt -u nullglob
+    if [ ${#matches[@]} -eq 1 ] && [ -f "${matches[0]}" ]; then
+        cat "${matches[0]}"
+        return 0
+    fi
+
+    echo "orcmail read: pesan '$target' tidak ditemukan" >&2
+    return 2
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: ack <id|path>
+# ------------------------------------------------------------------------------
+cmd_ack() {
+    local target="${1:-}"
+    if [ -z "$target" ]; then
+        echo "orcmail ack: id atau path wajib diisi" >&2
+        return 2
+    fi
+
+    local target_file=""
+    if [ -f "$target" ]; then
+        target_file="$target"
+    elif [ -f "$INBOX_DIR/$target" ]; then
+        target_file="$INBOX_DIR/$target"
+    elif [ -f "$INBOX_DIR/${target}.md" ]; then
+        target_file="$INBOX_DIR/${target}.md"
+    else
+        shopt -s nullglob
+        local matches=("$INBOX_DIR"/*"$target"*)
+        shopt -u nullglob
+        if [ ${#matches[@]} -eq 1 ] && [ -f "${matches[0]}" ]; then
+            target_file="${matches[0]}"
+        fi
+    fi
+
+    if [ -z "$target_file" ] || [ ! -f "$target_file" ]; then
+        echo "orcmail ack: pesan '$target' tidak ditemukan di inbox" >&2
+        return 2
+    fi
+
+    local base="$(basename "$target_file")"
+    mv "$target_file" "$ARCHIVE_DIR/$base"
+    echo "Acknowledged and archived: $base"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: status
+# ------------------------------------------------------------------------------
+cmd_status() {
+    local pane_list
+    pane_list="$(call_herdr_pane_list 2>/dev/null || true)"
+    if [ -n "$pane_list" ] && ! echo "$pane_list" | grep -q '"error"'; then
+        echo "Active Herdr Panes:"
+        printf "%-10s %-12s %-10s %-12s %-12s %s\n" "PANE_ID" "LABEL" "NAME" "AGENT" "STATUS" "CWD"
+        printf "%-10s %-12s %-10s %-12s %-12s %s\n" "-------" "-----" "----" "-----" "------" "---"
+        if command -v jq >/dev/null 2>&1; then
+            echo "$pane_list" | jq -r '.result.panes[] | [.pane_id, (.label // "-"), (.name // "-"), (.agent // "-"), (.agent_status // "-"), (.cwd // "-")] | @tsv' | while IFS=$'\t' read -r pid lbl nm agt st cwd; do
+                printf "%-10s %-12s %-10s %-12s %-12s %s\n" "$pid" "$lbl" "$nm" "$agt" "$st" "$cwd"
+            done
+        fi
+    fi
+
+    shopt -s nullglob
+    local inbox_files=("$INBOX_DIR"/*.md)
+    local archive_files=("$ARCHIVE_DIR"/*.md)
+    local outbox_files=("$OUTBOX_DIR"/*.md)
+    shopt -u nullglob
+
+    echo ""
+    echo "Mailbox Summary:"
+    echo "  Inbox (un-acked) : ${#inbox_files[@]} message(s)"
+    echo "  Archive (acked)  : ${#archive_files[@]} message(s)"
+    echo "  Outbox           : ${#outbox_files[@]} message(s)"
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: doctor
+# ------------------------------------------------------------------------------
+cmd_doctor() {
+    local ready=1
+    local fail_reason=""
+
+    echo "=== orcmail doctor inspection ==="
+
+    # 1. Self identity
+    local my_id
+    if my_id="$(cmd_whoami 2>/dev/null)"; then
+        echo "Identitas diri      : $my_id (OK)"
+    else
+        echo "Identitas diri      : TIDAK DITEMUKAN (HERDR_PANE_ID tidak valid/kosong)"
+        ready=0
+        fail_reason="identitas diri tidak ditemukan"
+    fi
+
+    # 2. Orc resolution
+    local orc_target orc_explain
+    orc_explain="$(cmd_orc --explain 2>&1)" || true
+    if orc_target="$(cmd_orc 2>/dev/null)"; then
+        local first_line="$(echo "$orc_explain" | head -1)"
+        echo "Orc target          : $orc_target ($first_line)"
+    else
+        echo "Orc target          : GAGAL RESOLVE"
+        ready=0
+        [ -z "$fail_reason" ] && fail_reason="Orc tidak dapat ditemukan"
+    fi
+
+    # 3. Herdr reachability
+    if [ -x "$HERDR_BIN" ]; then
+        echo "Herdr binary        : $HERDR_BIN (tersedia)"
+    else
+        echo "Herdr binary        : $HERDR_BIN (tidak ditemukan/tidak dapat dieksekusi)"
+        ready=0
+        [ -z "$fail_reason" ] && fail_reason="biner herdr tidak tersedia"
+    fi
+
+    local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+    if [ -S "$sock_path" ] || [ -n "${HERDR_PANE_LIST_CMD:-}" ]; then
+        echo "Herdr socket        : $sock_path (aktif)"
+    else
+        echo "Herdr socket        : $sock_path (socket tidak aktif)"
+        ready=0
+        [ -z "$fail_reason" ] && fail_reason="socket herdr tidak aktif"
+    fi
+
+    # 4. Mailbox state
+    shopt -s nullglob
+    local inbox_count=("$INBOX_DIR"/*.md)
+    shopt -u nullglob
+    echo "Inbox un-acked      : ${#inbox_count[@]} message(s)"
+
+    # 5. Dry-run notification check
+    if [ "$ready" -eq 1 ]; then
+        echo "Dry-run notifikasi  : MAIL <path> :: report :: <subjek> :: from $my_id -> target '$orc_target' (SIAP)"
+    else
+        echo "Dry-run notifikasi  : GAGAL (prasyarat belum terpenuhi)"
+    fi
+
+    echo "================================="
+    if [ "$ready" -eq 1 ]; then
+        echo "ORCMAIL SIAP"
+        return 0
+    else
+        echo "ORCMAIL TIDAK SIAP: $fail_reason"
+        return 2
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: deal <pane> <1|2|3|4>
+# ------------------------------------------------------------------------------
+cmd_deal() {
+    local pane="${1:-}"
+    local choice="${2:-}"
+
+    if [ -z "$pane" ] || [ -z "$choice" ]; then
+        echo "orcmail deal: target pane dan pilihan (1..4) wajib diisi" >&2
+        echo "Usage: orcmail deal <pane> <1|2|3|4>" >&2
+        return 2
+    fi
+
+    case "$choice" in
+        1|2|3|4) ;;
+        *)
+            echo "orcmail deal: pilihan tidak sah: '$choice' (harus 1, 2, 3, atau 4)" >&2
+            return 2
+            ;;
+    esac
+
+    # 1. Re-check pane status before pressing
+    local cur_status
+    cur_status="$(call_herdr_status "$pane")"
+    if [ "$cur_status" != "blocked" ]; then
+        echo "orcmail deal: ditolak: pane '$pane' tidak sedang berstatus blocked (status saat ini: '${cur_status:-unknown}')" >&2
+        return 2
+    fi
+
+    # 2. Send key choice + enter
+    call_herdr_send_keys "$pane" "$choice" enter >/dev/null 2>&1 || true
+
+    # 3. Verify pane leaves blocked within 5 seconds
+    local new_status=""
+    local elapsed=0
+    while [ $elapsed -lt 5 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+        new_status="$(call_herdr_status "$pane")"
+        if [ "$new_status" != "blocked" ]; then
+            echo "DEAL berhasil: pane '$pane' menerima pilihan '$choice' dan keluar dari status blocked (status baru: '$new_status')."
+            return 0
+        fi
+    done
+
+    echo "DEAL gagal: pane '$pane' masih berstatus blocked setelah 5 detik (status: '$new_status')." >&2
+    return 4
+}
+
+# ------------------------------------------------------------------------------
+# Help
+# ------------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+orcmail — Dynamic file-based mailbox & pointer notification for Herdr agent panes
+
+Usage:
+  orcmail whoami [--from <pane>]
+      Print validated sender pane identity from HERDR_PANE_ID.
+  orcmail orc [--explain]
+      Dynamically resolve Orc target pane/name (env -> name:orc -> scan all pi).
+  orcmail report <subject> [--file F | --text T | stdin] [--no-notify] [--from P]
+      Save report to state/inbox/ and send 1-line pointer notification to Orc.
+  orcmail ask <subject> [--file F | --text T | stdin] [--no-notify] [--from P]
+      Save decision request to state/inbox/ and notify Orc (kind=decision).
+  orcmail order <target> [--file F | --text T | stdin] [--deliver=auto|never]
+      Save order to state/outbox/ and deliver with status verification protocol.
+  orcmail deal <pane> <1|2|3|4>
+      Answer an open permission dialog on <pane> with option 1..4 (verifies blocked first).
+  orcmail inbox [--unread]
+      List unacknowledged messages in state/inbox/.
+  orcmail read <id|path>
+      Display message contents from inbox, outbox, or archive.
+  orcmail ack <id|path>
+      Acknowledge message by moving it from state/inbox/ to state/archive/.
+  orcmail status
+      Display active herdr panes and mailbox statistics.
+  orcmail doctor
+      Inspect identity, Orc reachability, socket, and print readiness verdict.
+
+Exit Codes:
+  0: Success / ORCMAIL SIAP
+  1: File / write error / notification dispatch error
+  2: Usage error / resolution failure / ORCMAIL TIDAK SIAP
+  3: Order delivery pending (target pane busy, not idle/done)
+  4: Order delivery failure / Deal verification timeout
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# Entrypoint Dispatch
+# ------------------------------------------------------------------------------
+cmd="${1:-}"
+[ -z "$cmd" ] && { show_help; exit 2; }
+shift || true
+
+case "$cmd" in
+    whoami) cmd_whoami "$@" ;;
+    orc) cmd_orc "$@" ;;
+    report) cmd_post "report" "$@" ;;
+    ask) cmd_post "decision" "$@" ;;
+    order) cmd_order "$@" ;;
+    deal) cmd_deal "$@" ;;
+    inbox) cmd_inbox "$@" ;;
+    read) cmd_read "$@" ;;
+    ack) cmd_ack "$@" ;;
+    status) cmd_status "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    -h|--help|help) show_help ;;
+    *) echo "orcmail: subperintah tidak dikenal: $cmd" >&2; show_help >&2; exit 2 ;;
+esac
