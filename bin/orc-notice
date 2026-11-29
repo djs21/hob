@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# orc-notice — one-line wake-up channel from any herdr pane to the Orc pane.
+#
+# Contract (enforced here, not by discipline):
+#   * The Orc is DISCOVERED on every call. Pane ids, tabs and workspaces are
+#     renamed between sessions, so nothing is cached and nothing is hardcoded.
+#   * A notice is ONE LINE with a stable prefix: DONE / BLOCKED / ASK / REPORT.
+#     The Orc scans for the prefix; long bodies belong in a file, not here.
+#   * Delivery is verified: the Orc pane must leave its settled state within
+#     5s. If it does not, the notice is reported as failed instead of silently
+#     swallowed.
+#
+# Usage:
+#   orc-notice done    "ORDER AC: 2 files, build ok, verdict proven"
+#   orc-notice blocked "cannot build: registry unreachable from pane"
+#   orc-notice ask     "choose A or B before I write the migration"
+#   orc-notice report  "see /tmp/warband-reports/p2K-systemd.md"
+#   orc-notice --print done "..."     # resolve and print, send nothing
+#
+# Exit codes: 0 sent+verified, 2 Orc not resolvable, 4 delivery not observed.
+
+set -euo pipefail
+
+HERDR_BIN="${HERDR_BIN_PATH:-herdr}"
+SELF_PANE="${HERDR_PANE_ID:-}"
+SETTLE_TIMEOUT="${ORC_NOTICE_SETTLE_TIMEOUT:-5}"
+DRY_RUN=0
+PREFIX=""
+BODY=""
+
+die() { local code="$1"; shift; printf 'orc-notice: %s\n' "$*" >&2; exit "$code"; }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--print | -n) DRY_RUN=1 ;;
+	-h | --help)
+		sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0
+		;;
+	done | DONE | blocked | BLOCKED | ask | ASK | report | REPORT)
+		PREFIX="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+		;;
+	*) BODY="${BODY:+$BODY }$1" ;;
+	esac
+	shift
+done
+
+[ -n "$PREFIX" ] || die 2 "usage: orc-notice done|blocked|ask|report \"one line\""
+[ -n "$BODY" ] || die 2 "empty notice body; say what happened in one line"
+
+# --- discover the Orc ------------------------------------------------------
+# 1. explicit override, validated (never trusted blind)
+# 2. stable agent name "orc", resolved by herdr itself
+# 3. scan every pane, every workspace, for agent == pi; exactly one or fail
+resolve_orc() {
+	local cand=""
+	if [ -n "${ORC_PANE:-}" ] && "$HERDR_BIN" agent get "$ORC_PANE" >/dev/null 2>&1; then
+		printf '%s' "$ORC_PANE"
+		return 0
+	fi
+	if "$HERDR_BIN" agent get orc >/dev/null 2>&1; then
+		if "$HERDR_BIN" agent get orc 2>/dev/null | grep -q '"agent":"pi"'; then
+			printf 'orc'
+			return 0
+		fi
+	fi
+	local list
+	list="$("$HERDR_BIN" pane list 2>/dev/null)" || die 2 "herdr pane list failed; is herdr reachable?"
+	cand="$(printf '%s' "$list" | tr '{' '\n' | grep '"agent":"pi"' | grep -o '"pane_id":"[^"]*"' | cut -d'"' -f4)"
+	if [ -z "$cand" ]; then
+		die 2 "no pi agent pane found; set ORC_PANE=<pane id> to name the Orc explicitly"
+	fi
+	if [ "$(printf '%s\n' "$cand" | wc -l)" -gt 1 ]; then
+		printf 'orc-notice: ambiguous — %s pi panes found:\n' "$(printf '%s\n' "$cand" | wc -l)" >&2
+		printf '%s' "$list" | tr '{' '\n' | grep '"agent":"pi"' | grep -o '"pane_id":"[^"]*"\|"name":"[^"]*"\|"cwd":"[^"]*"' >&2 || true
+		die 2 "set ORC_PANE=<pane id> to disambiguate; refusing to guess the Orc"
+	fi
+	printf '%s' "$cand"
+}
+
+ORC="$(resolve_orc)" || exit $?
+
+# Timestamp is mandatory: notices are injected as keystrokes and therefore
+# queue behind whatever the Orc is doing. Without a clock the Orc cannot tell a
+# stale notice from a fresh one, and will act on a dialog that was answered
+# minutes ago.
+MSG="$PREFIX from ${SELF_PANE:-unknown-pane} @ $(date +%H:%M:%S) :: $BODY"
+
+if [ "$DRY_RUN" = 1 ]; then
+	printf 'orc=%s\nself=%s\nmsg=%s\n' "$ORC" "$SELF_PANE" "$MSG"
+	exit 0
+fi
+
+"$HERDR_BIN" agent prompt "$ORC" "$MSG" >/dev/null 2>&1 || die 4 "failed to submit notice to $ORC"
+
+# The submission alone proves nothing; the Orc pane must move.
+deadline=$((SECONDS + SETTLE_TIMEOUT))
+while [ "$SECONDS" -lt "$deadline" ]; do
+	if "$HERDR_BIN" agent get "$ORC" 2>/dev/null | grep -qE '"agent_status":"(working|blocked)"'; then
+		exit 0
+	fi
+	sleep 1
+done
+
+die 4 "notice written to $ORC but no activity observed in ${SETTLE_TIMEOUT}s (pane may be stuck on a queued prompt; send esc and retry)"
