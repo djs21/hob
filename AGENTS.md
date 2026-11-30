@@ -13,7 +13,8 @@ Dokumen ini adalah kontrak kerja yang **WAJIB** dibaca dan dipatuhi oleh seluruh
 Tindakan **PERTAMA** yang wajib dieksekusi oleh setiap agen pada setiap order adalah menjalankan:
 
 ```bash
-/home/djs/project/herdr-orc-bridge/bin/orcmail doctor
+# Jalankan dari root repo (lokasi clone Anda):
+bin/orcmail doctor
 ```
 
 - **Vonis Kesiapan**: Perintah ini (atau `make doctor`) mengeluarkan baris vonis tunggal yang stabil: `ORCMAIL SIAP` (exit code 0) atau `ORCMAIL TIDAK SIAP: <alasan>` (exit code 2).

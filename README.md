@@ -276,6 +276,10 @@ Proses pemantau `bin/herdr-watch` wajib berjalan terus-menerus. Jika sistem targ
 
 ---
 
+> **Portabilitas contoh di bawah**: tidak ada path yang di-hardcode ke satu mesin. Skrip shell (`runit`, fallback) memakai `$HOME` dan `${XDG_CONFIG_HOME:-$HOME/.config}` karena keduanya betul-betul diekspansi. Berkas konfigurasi non-shell (`s6` execlineb, `launchd` plist) memakai placeholder `<HOME>` dan `<REPO>` — ganti secara literal, karena format itu tidak mengekspansi variabel. `supervisord` memakai ekspansi miliknya sendiri (`%(ENV_HOME)s`).
+
+---
+
 ### A. runit (Prioritas Utama — Rekomendasi Void Linux / Alpine)
 
 Runit adalah init/supervisor berbasis direktori yang ringan, deterministik, dan secara alami me-restart proses yang mati tanpa konfigurasi tambahan (setara `Restart=always`).
@@ -285,10 +289,11 @@ Buat berkas `/etc/sv/herdr-watch/run` dan jadikan executable (`chmod +x`):
 ```sh
 #!/bin/sh
 exec 2>&1
-export PATH="/home/djs/.local/bin:/usr/local/bin:/usr/bin:/bin"
-export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+REPO="${HERDR_WATCH_REPO:-$HOME/project/herdr-orc-bridge}"
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock}"
 export PYTHONUNBUFFERED=1
-exec python3 /home/djs/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle
+exec python3 "$REPO/bin/herdr-watch" --notify blocked,done,idle
 ```
 
 #### 2. Skrip Pencatat Log (`/etc/sv/herdr-watch/log/run`)
@@ -345,10 +350,10 @@ Supervisor modern dengan arsitektur fail-safe:
    ```sh
    #!/bin/execlineb -P
    fdmove -c 2 1
-   export PATH "/home/djs/.local/bin:/usr/local/bin:/usr/bin:/bin"
-   export HERDR_SOCKET_PATH "/home/djs/.config/herdr/herdr.sock"
+   export PATH "<HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin"
+   export HERDR_SOCKET_PATH "<HOME>/.config/herdr/herdr.sock"
    export PYTHONUNBUFFERED "1"
-   python3 /home/djs/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle
+   python3 <REPO>/bin/herdr-watch --notify blocked,done,idle
    ```
 2. Buat skrip `finish` opsional untuk menangani pembersihan.
 3. Kendalikan via perintah:
@@ -367,8 +372,8 @@ Buat berkas layanan di `/etc/init.d/herdr-watch` (`chmod +x`):
 #!/sbin/openrc-run
 description="herdr-watch agent status watcher"
 command="/usr/bin/python3"
-command_args="/home/djs/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle"
-command_user="djs"
+command_args="${HERDR_WATCH_REPO:-/opt/herdr-orc-bridge}/bin/herdr-watch --notify blocked,done,idle"
+command_user="<USER>"
 command_background="true"
 pidfile="/run/herdr-watch.pid"
 output_log="/var/log/herdr-watch.log"
@@ -395,16 +400,16 @@ tail -n 10 /var/log/herdr-watch.log
 Tambahkan blok program ke `/etc/supervisor/conf.d/herdr-watch.conf`:
 ```ini
 [program:herdr-watch]
-command=python3 /home/djs/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle
-directory=/home/djs/project/herdr-orc-bridge
-user=djs
+command=python3 %(ENV_HOME)s/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle
+directory=%(ENV_HOME)s/project/herdr-orc-bridge
+user=%(ENV_USER)s
 autostart=true
 autorestart=true
 redirect_stderr=true
 stdout_logfile=/var/log/supervisor/herdr-watch.log
 stdout_logfile_maxbytes=10MB
 stdout_logfile_backups=5
-environment=PATH="/home/djs/.local/bin:/usr/local/bin:/usr/bin:%(ENV_PATH)s",HERDR_SOCKET_PATH="/home/djs/.config/herdr/herdr.sock",PYTHONUNBUFFERED="1"
+environment=PATH="%(ENV_HOME)s/.local/bin:/usr/local/bin:/usr/bin:%(ENV_PATH)s",HERDR_SOCKET_PATH="%(ENV_HOME)s/.config/herdr/herdr.sock",PYTHONUNBUFFERED="1"
 ```
 Muat ulang dan kendalikan:
 ```bash
@@ -429,7 +434,7 @@ Buat berkas properti di `~/Library/LaunchAgents/dev.herdr.watch.plist`:
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/python3</string>
-        <string>/Users/djs/project/herdr-orc-bridge/bin/herdr-watch</string>
+        <string><HOME>/project/herdr-orc-bridge/bin/herdr-watch</string>
         <string>--notify</string>
         <string>blocked,done,idle</string>
     </array>
@@ -438,15 +443,15 @@ Buat berkas properti di `~/Library/LaunchAgents/dev.herdr.watch.plist`:
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/Users/djs/Library/Logs/herdr-watch.log</string>
+    <string><HOME>/Library/Logs/herdr-watch.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/djs/Library/Logs/herdr-watch.log</string>
+    <string><HOME>/Library/Logs/herdr-watch.log</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/Users/djs/.local/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string><HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin</string>
         <key>HERDR_SOCKET_PATH</key>
-        <string>/Users/djs/.config/herdr/herdr.sock</string>
+        <string><HOME>/.config/herdr/herdr.sock</string>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
     </dict>
@@ -469,7 +474,7 @@ launchctl unload -w ~/Library/LaunchAgents/dev.herdr.watch.plist
 > Menjalankan tanpa supervisor **TIDAK AKAN** bertahan melintasi reboot sistem dan **TIDAK AKAN** direstart otomatis jika terjadi crash atau jika soket terputus. Pola ini hanya diizinkan untuk sesi pengujian darurat sementara.
 
 ```bash
-setsid nohup python3 /home/djs/project/herdr-orc-bridge/bin/herdr-watch --notify blocked,done,idle >> /tmp/herdr-watch.log 2>&1 &
+setsid nohup python3 "$HOME/project/herdr-orc-bridge/bin/herdr-watch" --notify blocked,done,idle >> /tmp/herdr-watch.log 2>&1 &
 echo "Watcher berjalan pada PID: $!"
 tail -f /tmp/herdr-watch.log
 ```
