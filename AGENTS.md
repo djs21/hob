@@ -95,3 +95,4 @@ Repositori ini memakai sbeads sebagai papan kerja lokal. Papan adalah `.sbeads/s
 - **Jangan menyentuh berkas SQLite** `.sbeads/*.db` secara langsung. Semua mutasi lewat subcommand sbeads.
 - **Bead wajib punya kriteria penerimaan yang bisa gagal**, plus bukti `file:line`. Bead tanpa tes atau tanpa anchor bukan bead, itu catatan.
 - **Ekspor setelah mutasi**: `sbeads export` supaya `issues.jsonl` ikut berubah dalam commit yang sama.
+- **Remote**: `origin` = `git@hob.github.com:djs21/hob.git`, branch `master` melacaknya. Sebelum remote ini ada, sepuluh commit hanya hidup di satu disk dan setiap laporan yang menyebut "pushed" salah.
