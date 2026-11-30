@@ -53,7 +53,7 @@ import sys
 import threading
 import time
 
-DEFAULT_SOCKET = "~/.config/herdr/herdr.sock"
+DEFAULT_SOCKET = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "herdr", "herdr.sock")
 DEFAULT_NOTICE = "~/.local/bin/orc-notice"
 DEBOUNCE_SECONDS = 20.0
 MIN_REPEAT_SECONDS = 20.0

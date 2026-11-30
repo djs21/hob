@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=21
+TOTAL_TESTS=22
 PASSED=0
 FAILED=0
 
@@ -649,6 +649,60 @@ EOF
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Test 22: default socket mengikuti XDG_CONFIG_HOME dan fallback $HOME/.config
+# ------------------------------------------------------------------------------
+test_22() {
+    # 1. Source orcmail to call get_herdr_socket_path
+    source "$ORCMAIL"
+
+    local xdg_dir="$TEST_TMP/fake_xdg"
+    local sock_xdg
+    sock_xdg="$(env -u HERDR_SOCKET_PATH XDG_CONFIG_HOME="$xdg_dir" bash -c "source '$ORCMAIL'; get_herdr_socket_path")"
+
+    local fake_home="$TEST_TMP/fake_home"
+    local sock_home
+    sock_home="$(env -u HERDR_SOCKET_PATH -u XDG_CONFIG_HOME HOME="$fake_home" bash -c "source '$ORCMAIL'; get_herdr_socket_path")"
+
+    # Also test herdr-watch DEFAULT_SOCKET
+    local hw_sock_xdg
+    hw_sock_xdg="$(env -u HERDR_SOCKET_PATH XDG_CONFIG_HOME="$xdg_dir" python3 -c "from importlib.machinery import SourceFileLoader; hw = SourceFileLoader('herdr_watch', '$REPO_DIR/bin/herdr-watch').load_module(); print(hw.DEFAULT_SOCKET)")"
+
+    local hw_sock_home
+    hw_sock_home="$(env -u HERDR_SOCKET_PATH -u XDG_CONFIG_HOME HOME="$fake_home" python3 -c "from importlib.machinery import SourceFileLoader; hw = SourceFileLoader('herdr_watch', '$REPO_DIR/bin/herdr-watch').load_module(); print(hw.DEFAULT_SOCKET)")"
+
+    # Verify no machine-specific hardcoded username in bin/
+    local target_str="/home"
+    target_str="${target_str}/djs"
+    local grep_djs
+    grep_djs="$(grep -rn "$target_str" "$REPO_DIR/bin/" 2>/dev/null | grep -v "orcmail-test" || true)"
+
+    local ok=1
+    local diag=""
+
+    if [ "$sock_xdg" != "$xdg_dir/herdr/herdr.sock" ]; then
+        ok=0; diag="orcmail socket with XDG expected '$xdg_dir/herdr/herdr.sock', got '$sock_xdg'"
+    fi
+    if [ "$sock_home" != "$fake_home/.config/herdr/herdr.sock" ]; then
+        ok=0; diag="$diag; orcmail socket with HOME expected '$fake_home/.config/herdr/herdr.sock', got '$sock_home'"
+    fi
+    if [ "$hw_sock_xdg" != "$xdg_dir/herdr/herdr.sock" ]; then
+        ok=0; diag="$diag; herdr-watch socket with XDG expected '$xdg_dir/herdr/herdr.sock', got '$hw_sock_xdg'"
+    fi
+    if [ "$hw_sock_home" != "$fake_home/.config/herdr/herdr.sock" ]; then
+        ok=0; diag="$diag; herdr-watch socket with HOME expected '$fake_home/.config/herdr/herdr.sock', got '$hw_sock_home'"
+    fi
+    if [ -n "$grep_djs" ]; then
+        ok=0; diag="$diag; found machine path in bin/: $grep_djs"
+    fi
+
+    if [ $ok -eq 1 ]; then
+        report_tap 22 "socket mengikuti XDG_CONFIG_HOME & fallback HOME/.config, tidak ada hardcoded path di bin/" 0
+    else
+        report_tap 22 "socket mengikuti XDG_CONFIG_HOME & fallback HOME/.config, tidak ada hardcoded path di bin/" 1 "$diag"
+    fi
+}
+
 # Run all tests
 test_1
 test_2
@@ -671,6 +725,7 @@ test_18
 test_19
 test_20
 test_21
+test_22
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

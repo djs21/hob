@@ -13,7 +13,11 @@ BOARD_ACTIVE_DIR="$BOARD_DIR/active"
 BOARD_ARCHIVE_DIR="$BOARD_DIR/archive"
 mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR" "$BOARD_ACTIVE_DIR" "$BOARD_ARCHIVE_DIR"
 
-HERDR_BIN="${HERDR_BIN_PATH:-$(which herdr 2>/dev/null || echo /home/djs/.local/bin/herdr)}"
+HERDR_BIN="${HERDR_BIN_PATH:-$(command -v herdr 2>/dev/null || echo "")}"
+
+get_herdr_socket_path() {
+    echo "${HERDR_SOCKET_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock}"
+}
 
 # ------------------------------------------------------------------------------
 # Helpers & Herdr API Abstraction (with test command overrides)
@@ -660,15 +664,16 @@ cmd_doctor() {
     fi
 
     # 3. Herdr reachability
-    if [ -x "$HERDR_BIN" ]; then
+    if [ -n "$HERDR_BIN" ] && [ -x "$HERDR_BIN" ]; then
         echo "Herdr binary        : $HERDR_BIN (tersedia)"
     else
-        echo "Herdr binary        : $HERDR_BIN (tidak ditemukan/tidak dapat dieksekusi)"
+        echo "Herdr binary        : ${HERDR_BIN:-"(tidak ditemukan)"} (tidak ditemukan/tidak dapat dieksekusi)"
         ready=0
         [ -z "$fail_reason" ] && fail_reason="biner herdr tidak tersedia"
     fi
 
-    local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+    local sock_path
+    sock_path="$(get_herdr_socket_path)"
     if [ -S "$sock_path" ] || [ -n "${HERDR_PANE_LIST_CMD:-}" ]; then
         echo "Herdr socket        : $sock_path (aktif)"
     else
@@ -797,7 +802,8 @@ cmd_board_ls() {
         if [ ! -x "$HERDR_BIN" ]; then
             herdr_available=0
         fi
-        local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+        local sock_path
+        sock_path="$(get_herdr_socket_path)"
         if [ ! -S "$sock_path" ] && [ -z "${HERDR_PANE_LIST_CMD:-}" ]; then
             herdr_available=0
         fi
@@ -1082,7 +1088,8 @@ cmd_idle() {
             echo "orcmail idle: biner herdr tidak ditemukan atau tidak executable di '$HERDR_BIN'" >&2
             return 2
         fi
-        local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+        local sock_path
+        sock_path="$(get_herdr_socket_path)"
         if [ ! -S "$sock_path" ] && [ -z "${HERDR_PANE_LIST_CMD:-}" ]; then
             echo "orcmail idle: socket herdr tidak aktif di '$sock_path'" >&2
             return 2
