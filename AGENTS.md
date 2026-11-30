@@ -46,6 +46,8 @@ bin/orcmail doctor
   - Agen di pane **DILARANG** menutup bead atau tugas sbeads (`sbeads close`).
   - Agen di pane **DILARANG** melakukan `git commit` atau `git push`.
   - Wewenang commit, push, dan penyelesaian tugas hanya dimiliki oleh Orc setelah verifikasi menyeluruh.
+- **Bit eksekusi tidak selamat dari editan alat**: mengedit skrip lewat alat patch dapat menulis ulang berkas dan menghilangkan mode `+x`. Setelah setiap editan pada `bin/*` atau `test/*`, jalankan `chmod +x` lalu buktikan dengan `git diff --summary` bahwa tidak ada `mode change 100755 => 100644`. Commit yang membawa mode change itu mematikan `make test` untuk semua orang, dan gejalanya `Permission denied`, bukan kegagalan logika.
+- **Gerbang tidak boleh dirangkai dengan `;`**: `make test ; git commit` tetap commit saat tes gagal. Rangkai dengan `&&` atau pisahkan gerbang sebagai langkah yang menghentikan alur. Kejadian nyata: commit `9fae742` membawa `mode change 100755 => 100644` pada `test/herdr-watch-test`; gerbangnya sudah dijalankan, hasilnya dibuang, dan tree-nya rusak sampai diperbaiki di commit berikutnya.
 
 ## 5. Permission Dialogs (Mengurangi Kebisingan Dialog Izin)
 
