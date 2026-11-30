@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=18
+TOTAL_TESTS=20
 PASSED=0
 FAILED=0
 
@@ -445,6 +445,114 @@ EOF
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Test 19: orcmail idle menampilkan semua pane, urutan status & order aktif (HERDR_STATUS_CMD)
+# ------------------------------------------------------------------------------
+test_19() {
+    local fixture_file="$TEST_TMP/idle_fixture.json"
+    cat << 'EOF' > "$fixture_file"
+{
+  "id": "cli:pane:list",
+  "result": {
+    "panes": [
+      {
+        "pane_id": "test:p3",
+        "agent": "agy",
+        "agent_status": "blocked"
+      },
+      {
+        "pane_id": "test:p1",
+        "label": "orc",
+        "agent": "pi",
+        "agent_status": "idle"
+      },
+      {
+        "pane_id": "test:p4"
+      },
+      {
+        "pane_id": "test:p2",
+        "label": "w1",
+        "agent": "agy",
+        "agent_status": "working"
+      },
+      {
+        "pane_id": "test:p0",
+        "agent": "agy",
+        "agent_status": "idle"
+      }
+    ]
+  },
+  "type": "pane_list"
+}
+EOF
+
+    # Set active order for test:p2 on board
+    "$ORCMAIL" board set "test:p2" --text "Kerjakan ORDER AS" >/dev/null
+
+    export HERDR_STATUS_CMD="cat '$fixture_file'"
+    local out ret=0
+    out="$("$ORCMAIL" idle 2>&1)" || ret=$?
+
+    if [ $ret -ne 0 ]; then
+        report_tap 19 "orcmail idle menampilkan semua pane, urutan status & order aktif" 1 "orcmail idle failed with exit $ret: $out"
+        return
+    fi
+
+    # Expected order: test:p0 (idle), test:p1 (idle), test:p2 (working), test:p3 (blocked), test:p4 (unknown/blank)
+    local lines=()
+    while IFS= read -r l; do
+        # skip header lines
+        if echo "$l" | grep -qE "^(PANE|----)"; then
+            continue
+        fi
+        [ -n "$l" ] && lines+=("$l")
+    done <<< "$out"
+
+    local p0_line="${lines[0]:-}"
+    local p1_line="${lines[1]:-}"
+    local p2_line="${lines[2]:-}"
+    local p3_line="${lines[3]:-}"
+    local p4_line="${lines[4]:-}"
+
+    local ok=1
+    local diag=""
+
+    if ! echo "$p0_line" | grep -q "test:p0.*agy.*idle"; then
+        ok=0; diag="Line 0 expected test:p0 idle, got '$p0_line'"
+    fi
+    if ! echo "$p1_line" | grep -q "test:p1.*pi.*idle"; then
+        ok=0; diag="$diag; Line 1 expected test:p1 idle, got '$p1_line'"
+    fi
+    if ! echo "$p2_line" | grep -q "test:p2.*agy.*working.*Kerjakan ORDER AS"; then
+        ok=0; diag="$diag; Line 2 expected test:p2 working Kerjakan ORDER AS, got '$p2_line'"
+    fi
+    if ! echo "$p3_line" | grep -q "test:p3.*agy.*blocked"; then
+        ok=0; diag="$diag; Line 3 expected test:p3 blocked, got '$p3_line'"
+    fi
+    if ! echo "$p4_line" | grep -q "test:p4"; then
+        ok=0; diag="$diag; Line 4 expected test:p4 without order, got '$p4_line'"
+    fi
+
+    if [ $ok -eq 1 ]; then
+        report_tap 19 "orcmail idle menampilkan semua pane, urutan status & order aktif" 0
+    else
+        report_tap 19 "orcmail idle menampilkan semua pane, urutan status & order aktif" 1 "$diag (output: $out)"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 20: orcmail idle exit 2 bila herdr tidak tersedia & HERDR_STATUS_CMD unset
+# ------------------------------------------------------------------------------
+test_20() {
+    local out ret=0
+    out="$(env -u HERDR_STATUS_CMD HERDR_BIN_PATH=/nonexistent "$ORCMAIL" idle 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q "biner herdr tidak ditemukan atau tidak executable"; then
+        report_tap 20 "orcmail idle exit 2 bila herdr tidak tersedia & HERDR_STATUS_CMD unset" 0
+    else
+        report_tap 20 "orcmail idle exit 2 bila herdr tidak tersedia & HERDR_STATUS_CMD unset" 1 "Expected exit 2, got exit $ret: $out"
+    fi
+}
+
 # Run all tests
 test_1
 test_2
@@ -464,6 +572,8 @@ test_15
 test_16
 test_17
 test_18
+test_19
+test_20
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

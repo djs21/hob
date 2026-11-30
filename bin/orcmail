@@ -1028,6 +1028,89 @@ cmd_board() {
 }
 
 # ------------------------------------------------------------------------------
+# Subcommand: idle (availability board)
+# ------------------------------------------------------------------------------
+cmd_idle() {
+    # Check herdr availability when HERDR_STATUS_CMD is not set
+    if [ -z "${HERDR_STATUS_CMD:-}" ]; then
+        if [ ! -x "$HERDR_BIN" ]; then
+            echo "orcmail idle: biner herdr tidak ditemukan atau tidak executable di '$HERDR_BIN'" >&2
+            return 2
+        fi
+        local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+        if [ ! -S "$sock_path" ] && [ -z "${HERDR_PANE_LIST_CMD:-}" ]; then
+            echo "orcmail idle: socket herdr tidak aktif di '$sock_path'" >&2
+            return 2
+        fi
+    fi
+
+    local pane_tsv
+    pane_tsv="$(call_herdr_pane_statuses 2>/dev/null || true)"
+    if [ -z "$pane_tsv" ]; then
+        if [ -z "${HERDR_STATUS_CMD:-}" ]; then
+            echo "orcmail idle: gagal mengambil daftar status pane dari herdr" >&2
+            return 2
+        fi
+        echo "(tidak ada pane)"
+        return 0
+    fi
+
+    local TAB
+    TAB="$(printf '\t')"
+    local lines=()
+
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        local p lbl a st
+        p="$(echo "$line" | cut -f1)"
+        lbl="$(echo "$line" | cut -f2)"
+        a="$(echo "$line" | cut -f3)"
+        st="$(echo "$line" | cut -f4)"
+
+        # Read active order if recorded on board
+        local order=""
+        local order_file="$BOARD_ACTIVE_DIR/${p}.json"
+        if [ -f "$order_file" ]; then
+            if command -v jq >/dev/null 2>&1; then
+                order="$(jq -r '.order // empty' "$order_file" 2>/dev/null || true)"
+            else
+                order="$(sed -n 's/.*"order"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$order_file")"
+            fi
+        fi
+
+        # Priority: idle (1), working (2), blocked (3), rest (4)
+        local pri=4
+        local st_lower
+        st_lower="$(echo "$st" | tr '[:upper:]' '[:lower:]')"
+        case "$st_lower" in
+            idle) pri=1 ;;
+            working) pri=2 ;;
+            blocked) pri=3 ;;
+            *) pri=4 ;;
+        esac
+
+        lines+=("${pri}${TAB}${p}${TAB}${a}${TAB}${st}${TAB}${order}")
+    done <<< "$pane_tsv"
+
+    if [ ${#lines[@]} -eq 0 ]; then
+        echo "(tidak ada pane)"
+        return 0
+    fi
+
+    printf "%-12s %-10s %-12s %s\n" "PANE" "AGENT" "STATUS" "ORDER"
+    printf "%-12s %-10s %-12s %s\n" "----" "-----" "------" "-----"
+    printf "%s\n" "${lines[@]}" | sort -t "$TAB" -k1,1n -k2,2 | while IFS= read -r s_line; do
+        [ -z "$s_line" ] && continue
+        local s_p s_a s_st s_ord
+        s_p="$(echo "$s_line" | cut -f2)"
+        s_a="$(echo "$s_line" | cut -f3)"
+        s_st="$(echo "$s_line" | cut -f4)"
+        s_ord="$(echo "$s_line" | cut -f5)"
+        printf "%-12s %-10s %-12s %s\n" "$s_p" "$s_a" "$s_st" "$s_ord"
+    done
+}
+
+# ------------------------------------------------------------------------------
 # Help
 # ------------------------------------------------------------------------------
 show_help() {
@@ -1063,6 +1146,8 @@ Usage:
       Acknowledge message by moving it from state/inbox/ to state/archive/.
   orcmail status
       Display active herdr panes and mailbox statistics.
+  orcmail idle
+      Display availability board across all panes (idle, working, blocked).
   orcmail doctor
       Inspect identity, Orc reachability, socket, and print readiness verdict.
 
@@ -1098,6 +1183,7 @@ case "$cmd" in
     read) cmd_read "$@" ;;
     ack) cmd_ack "$@" ;;
     status) cmd_status "$@" ;;
+    idle) cmd_idle "$@" ;;
     doctor) cmd_doctor "$@" ;;
     -h|--help|help) show_help ;;
     *) echo "orcmail: subperintah tidak dikenal: $cmd" >&2; show_help >&2; exit 2 ;;
