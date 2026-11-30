@@ -79,6 +79,9 @@ bin/orcmail inbox
 # Pantau papan order aktif (pencatatan lokal, tanpa kirim sendiri)
 bin/orcmail board ls
 
+# Lihat pane mana yang kosong sekarang (ketersediaan, bukan pekerjaan)
+bin/orcmail idle
+
 # Jalankan pengujian penuh (TAP)
 make test
 

@@ -160,6 +160,28 @@ bin/orcmail board show wG:p2K
 bin/orcmail board done wG:p2K
 ```
 
+### Dua Papan, Dua Pertanyaan
+
+Papan order menjawab **"pekerjaan apa yang tertunda di pane itu"**. Ia tidak tahu pane mana yang menganggur, karena `idle` bukan kejadian yang dicatat papan — watcher hanya mengabarkan transisi `working → idle`, sehingga pane yang diam sejak awal tidak pernah muncul di sana.
+
+Untuk pertanyaan **"pane mana yang kosong sekarang"**, gunakan papan ketersediaan:
+
+```bash
+bin/orcmail idle
+```
+```
+PANE         AGENT      STATUS       ORDER
+----         -----      ------       -----
+wG:p2C       agy        idle
+wG:p2K       agy        idle         ORDER BA: verifikasi penuh
+wG:p2D       agy        working      HOB-2: orcmail idle
+```
+
+- Urutan baris: `idle` dulu, lalu `working`, lalu `blocked`, sisanya. Pane bebas tampil paling atas karena itu yang dicari saat hendak memberi order.
+- Pane tanpa order tetap tampil — itu justru inti perintah ini; papan order tidak bisa menampilkannya.
+- `board ls` juga punya kolom STATUS, tetapi hanya untuk order yang tercatat. Pane yang tidak dikenal helper ditandai `-`, **bukan** `idle`: "tidak tahu" dan "kosong" adalah dua jawaban berbeda, dan papan inilah yang dipakai sebelum mengirim order.
+- Bila herdr tidak terjangkau, keduanya berbeda sikap dengan sengaja: `idle` keluar dengan exit 2, sedangkan `board ls` tetap tampil dengan STATUS `-` plus satu peringatan di stderr. Papan ketersediaan tanpa data adalah kebohongan; papan order tanpa status masih berguna.
+
 ---
 
 ## 4. Outbound: Menjawab Blocked (`orcmail deal`)

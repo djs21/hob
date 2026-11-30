@@ -6,8 +6,8 @@
 #   HERDR_WATCH_READ_FIXTURE  supplies the pane text used to explain a block
 #   ORC_NOTICE                points at a stub that records instead of waking the Orc
 #
-# What this does NOT prove: that the socket protocol works against a live server
-# (herdr-watch-live-test.sh does that) or that a herdr restart is survived.
+# What this does NOT prove: that the socket protocol works against a live server,
+# or that a herdr restart is survived. Neither has a suite; do not claim one.
 
 set -uo pipefail
 
