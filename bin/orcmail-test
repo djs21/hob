@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=20
+TOTAL_TESTS=21
 PASSED=0
 FAILED=0
 
@@ -538,6 +538,9 @@ EOF
     else
         report_tap 19 "orcmail idle menampilkan semua pane, urutan status & order aktif" 1 "$diag (output: $out)"
     fi
+
+    # Clean up order set in test 19 so subsequent tests start with clean board
+    "$ORCMAIL" board done "test:p2" >/dev/null 2>&1 || true
 }
 
 # ------------------------------------------------------------------------------
@@ -550,6 +553,99 @@ test_20() {
         report_tap 20 "orcmail idle exit 2 bila herdr tidak tersedia & HERDR_STATUS_CMD unset" 0
     else
         report_tap 20 "orcmail idle exit 2 bila herdr tidak tersedia & HERDR_STATUS_CMD unset" 1 "Expected exit 2, got exit $ret: $out"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Test 21: board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline
+# ------------------------------------------------------------------------------
+test_21() {
+    # 1. Papan kosong tetap berkata kosong
+    local empty_out ret=0
+    empty_out="$("$ORCMAIL" board ls 2>&1)" || ret=$?
+    if [ $ret -ne 0 ] || [ "$empty_out" != "(papan order kosong)" ]; then
+        report_tap 21 "board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline" 1 "Papan kosong expected '(papan order kosong)' exit 0, got '$empty_out' exit $ret"
+        return
+    fi
+
+    # 2. Setup dua order: satu pane dikenal (test:p1 working), satu pane tak dikenal (test:p99)
+    "$ORCMAIL" board set "test:p1" --text "Kerjakan tugas p1" >/dev/null
+    "$ORCMAIL" board set "test:p99" --text "Kerjakan tugas p99" >/dev/null
+
+    local fixture_file="$TEST_TMP/board_ls_fixture.json"
+    cat << 'EOF' > "$fixture_file"
+{
+  "id": "cli:pane:list",
+  "result": {
+    "panes": [
+      {
+        "pane_id": "test:p1",
+        "label": "w1",
+        "agent": "agy",
+        "agent_status": "working"
+      }
+    ]
+  },
+  "type": "pane_list"
+}
+EOF
+
+    export HERDR_STATUS_CMD="cat '$fixture_file'"
+    local out
+    out="$("$ORCMAIL" board ls 2>&1)" || ret=$?
+    if [ $ret -ne 0 ]; then
+        report_tap 21 "board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline" 1 "board ls failed with exit $ret: $out"
+        return
+    fi
+
+    # Assert test:p1 has status working and order Kerjakan tugas p1
+    local p1_ok=0
+    if echo "$out" | grep -qE "test:p1[[:space:]]+[0-9]+[smhd][[:space:]]+working[[:space:]]+Kerjakan tugas p1"; then
+        p1_ok=1
+    fi
+
+    # Assert test:p99 has status - and order Kerjakan tugas p99
+    local p99_ok=0
+    if echo "$out" | grep -qE "test:p99[[:space:]]+[0-9]+[smhd][[:space:]]+-[[:space:]]+Kerjakan tugas p99"; then
+        p99_ok=1
+    fi
+
+    if [ $p1_ok -ne 1 ] || [ $p99_ok -ne 1 ]; then
+        report_tap 21 "board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline" 1 "Expected test:p1 working and test:p99 -, got: $out"
+        return
+    fi
+
+    # 3. Fallback bila herdr tidak tersedia & HERDR_STATUS_CMD unset:
+    # semua pane status -, cetak peringatan ke stderr, exit code tetap 0
+    local offline_err="$TEST_TMP/offline_err.log"
+    local offline_out
+    offline_out="$(env -u HERDR_STATUS_CMD HERDR_BIN_PATH=/nonexistent "$ORCMAIL" board ls 2>"$offline_err")" || ret=$?
+
+    local err_text
+    err_text="$(cat "$offline_err")"
+
+    local offline_p1_dash=0
+    local offline_p99_dash=0
+    if echo "$offline_out" | grep -qE "test:p1[[:space:]]+[0-9]+[smhd][[:space:]]+-[[:space:]]+Kerjakan tugas p1"; then
+        offline_p1_dash=1
+    fi
+    if echo "$offline_out" | grep -qE "test:p99[[:space:]]+[0-9]+[smhd][[:space:]]+-[[:space:]]+Kerjakan tugas p99"; then
+        offline_p99_dash=1
+    fi
+
+    local warn_ok=0
+    if echo "$err_text" | grep -q "daemon herdr tidak dapat dijangkau"; then
+        warn_ok=1
+    fi
+
+    # Cleanup board orders for subsequent tests or state cleanliness
+    "$ORCMAIL" board done "test:p1" >/dev/null 2>&1 || true
+    "$ORCMAIL" board done "test:p99" >/dev/null 2>&1 || true
+
+    if [ $ret -eq 0 ] && [ $offline_p1_dash -eq 1 ] && [ $offline_p99_dash -eq 1 ] && [ $warn_ok -eq 1 ]; then
+        report_tap 21 "board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline" 0
+    else
+        report_tap 21 "board ls menampilkan STATUS, dash untuk pane tak dikenal, & fallback offline" 1 "Offline check failed: exit=$ret p1_dash=$offline_p1_dash p99_dash=$offline_p99_dash warn_ok=$warn_ok stderr='$err_text' stdout='$offline_out'"
     fi
 }
 
@@ -574,6 +670,7 @@ test_17
 test_18
 test_19
 test_20
+test_21
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

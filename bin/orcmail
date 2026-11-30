@@ -790,6 +790,38 @@ cmd_board_ls() {
         return 0
     fi
 
+    # Read pane statuses from shared helper if herdr/injection is available
+    local status_tsv=""
+    local herdr_available=1
+    if [ -z "${HERDR_STATUS_CMD:-}" ]; then
+        if [ ! -x "$HERDR_BIN" ]; then
+            herdr_available=0
+        fi
+        local sock_path="${HERDR_SOCKET_PATH:-/home/djs/.config/herdr/herdr.sock}"
+        if [ ! -S "$sock_path" ] && [ -z "${HERDR_PANE_LIST_CMD:-}" ]; then
+            herdr_available=0
+        fi
+    fi
+
+    if [ $herdr_available -eq 1 ]; then
+        status_tsv="$(call_herdr_pane_statuses 2>/dev/null || true)"
+    else
+        echo "orcmail board ls: daemon herdr tidak dapat dijangkau; kolom STATUS ditampilkan sebagai '-'" >&2
+    fi
+
+    local -A pane_status_map
+    if [ -n "$status_tsv" ]; then
+        while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            local pid st
+            pid="$(echo "$line" | cut -f1)"
+            st="$(echo "$line" | cut -f4)"
+            [ -n "$pid" ] && pane_status_map["$pid"]="${st:-"-"}"
+        done <<< "$status_tsv"
+    fi
+
+    local TAB
+    TAB="$(printf '\t')"
     local lines=()
     for f in "${files[@]}"; do
         local p o c_at c_ts
@@ -808,13 +840,26 @@ cmd_board_ls() {
         [ -z "$c_ts" ] && c_ts="$(date -u +"%s")"
         local age
         age="$(format_relative_age "$c_ts")"
-        lines+=("${c_ts}"$'\t'"${p}"$'\t'"${age}"$'\t'"${o}")
+
+        local st="-"
+        if [ -n "$p" ] && [ -n "${pane_status_map["$p"]+x}" ]; then
+            st="${pane_status_map["$p"]}"
+            [ -z "$st" ] && st="-"
+        fi
+
+        lines+=("${c_ts}${TAB}${p}${TAB}${age}${TAB}${st}${TAB}${o}")
     done
 
-    printf "%-12s %-8s %s\n" "PANE" "AGE" "ORDER"
-    printf "%-12s %-8s %s\n" "----" "---" "-----"
-    printf "%s\n" "${lines[@]}" | sort -n -k1,1 | while IFS=$'\t' read -r _ts p age o; do
-        printf "%-12s %-8s %s\n" "$p" "$age" "$o"
+    printf "%-12s %-8s %-12s %s\n" "PANE" "AGE" "STATUS" "ORDER"
+    printf "%-12s %-8s %-12s %s\n" "----" "---" "------" "-----"
+    printf "%s\n" "${lines[@]}" | sort -n -k1,1 | while IFS= read -r s_line; do
+        [ -z "$s_line" ] && continue
+        local p age st o
+        p="$(echo "$s_line" | cut -f2)"
+        age="$(echo "$s_line" | cut -f3)"
+        st="$(echo "$s_line" | cut -f4)"
+        o="$(echo "$s_line" | cut -f5)"
+        printf "%-12s %-8s %-12s %s\n" "$p" "$age" "$st" "$o"
     done
 }
 
