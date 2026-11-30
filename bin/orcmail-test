@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=17
+TOTAL_TESTS=18
 PASSED=0
 FAILED=0
 
@@ -368,6 +368,83 @@ test_17() {
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Test 18: helper status pane membaca idle, working, blocked & pane tanpa order (HERDR_STATUS_CMD)
+# ------------------------------------------------------------------------------
+test_18() {
+    local fixture_file="$TEST_TMP/panes_fixture.json"
+    cat << 'EOF' > "$fixture_file"
+{
+  "id": "cli:pane:list",
+  "result": {
+    "panes": [
+      {
+        "pane_id": "test:p1",
+        "label": "orc",
+        "agent": "pi",
+        "agent_status": "idle"
+      },
+      {
+        "pane_id": "test:p2",
+        "label": "w1",
+        "agent": "agy",
+        "agent_status": "working"
+      },
+      {
+        "pane_id": "test:p3",
+        "agent": "agy",
+        "agent_status": "blocked"
+      },
+      {
+        "pane_id": "test:p4"
+      }
+    ]
+  },
+  "type": "pane_list"
+}
+EOF
+
+    # Source orcmail to access call_herdr_pane_statuses helper directly
+    source "$ORCMAIL"
+
+    export HERDR_STATUS_CMD="cat '$fixture_file'"
+    local out
+    out="$(call_herdr_pane_statuses)"
+
+    local has_idle=0
+    local has_working=0
+    local has_blocked=0
+    local has_no_order_pane=0
+
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        local pid lbl agt st
+        pid="$(echo "$line" | cut -f1)"
+        lbl="$(echo "$line" | cut -f2)"
+        agt="$(echo "$line" | cut -f3)"
+        st="$(echo "$line" | cut -f4)"
+
+        if [ "$pid" = "test:p1" ] && [ "$st" = "idle" ]; then
+            has_idle=1
+        fi
+        if [ "$pid" = "test:p2" ] && [ "$st" = "working" ]; then
+            has_working=1
+        fi
+        if [ "$pid" = "test:p3" ] && [ "$st" = "blocked" ]; then
+            has_blocked=1
+        fi
+        if [ "$pid" = "test:p4" ]; then
+            has_no_order_pane=1
+        fi
+    done <<< "$out"
+
+    if [ $has_idle -eq 1 ] && [ $has_working -eq 1 ] && [ $has_blocked -eq 1 ] && [ $has_no_order_pane -eq 1 ]; then
+        report_tap 18 "helper status pane membaca tiga status dan pane tanpa order (HERDR_STATUS_CMD)" 0
+    else
+        report_tap 18 "helper status pane membaca tiga status dan pane tanpa order (HERDR_STATUS_CMD)" 1 "Parsed statuses incomplete: idle=$has_idle working=$has_working blocked=$has_blocked no_order=$has_no_order_pane output: $out"
+    fi
+}
+
 # Run all tests
 test_1
 test_2
@@ -386,6 +463,7 @@ test_14
 test_15
 test_16
 test_17
+test_18
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
