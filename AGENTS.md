@@ -84,3 +84,14 @@ make test
 # Pantau status service dan proses watcher
 make status
 ```
+
+## 7. Task Tracking dengan sbeads
+
+Repositori ini memakai sbeads sebagai papan kerja lokal. Papan adalah `.sbeads/sbeads.db` (lokal, tidak di-commit); `.sbeads/issues.jsonl` (hasil `sbeads export`) yang di-commit karena bentuknya bisa di-merge.
+
+- **Klaim sebelum kerja**: `sbeads claim <id> --agent <nama-pane>`; `sbeads unclaim <id>` bila berhenti atau terblokir.
+- **Lihat kerja yang siap**: `sbeads ready`. Detail satu bead: `sbeads show <id>`.
+- **Tutup bead hanya Orc** (`sbeads close <id>`) setelah tes lulus — sejalan dengan batas wewenang di §4.
+- **Jangan menyentuh berkas SQLite** `.sbeads/*.db` secara langsung. Semua mutasi lewat subcommand sbeads.
+- **Bead wajib punya kriteria penerimaan yang bisa gagal**, plus bukti `file:line`. Bead tanpa tes atau tanpa anchor bukan bead, itu catatan.
+- **Ekspor setelah mutasi**: `sbeads export` supaya `issues.jsonl` ikut berubah dalam commit yang sama.

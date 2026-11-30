@@ -7,3 +7,9 @@ __pycache__/
 
 # Local log files
 *.log
+
+# sbeads local database and secret keys
+.sbeads/*.db
+.sbeads/*.db-wal
+.sbeads/*.db-shm
+.sbeads/auth.key
