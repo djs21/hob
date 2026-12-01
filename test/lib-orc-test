@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin" / "lib"))
 
-from orc import herdr  # noqa: E402
+from orc import herdr, scope  # noqa: E402
 from orc.errors import HerdrError, HerdrUnavailable  # noqa: E402
 
 
@@ -173,6 +173,86 @@ class SocketTest(EnvTest):
         os.environ["HERDR_BIN_PATH"] = "/nonexistent/herdr"
         self.assertEqual(herdr.Herdr(binary="/nonexistent/herdr",
                                      socket_path="/tmp/none.sock").selftest(), 1)
+
+
+class StubHerdr:
+    """Canned pane/workspace/worktree answers; no subprocess, no socket."""
+
+    def __init__(self, panes=None, workspaces=None, worktrees=None):
+        self._panes = panes or []
+        self._workspaces = workspaces or {}
+        self._worktrees = worktrees or {}
+
+    def pane_list(self):
+        return self._panes
+
+    def workspace_list(self):
+        return [{"workspace_id": k, "label": v} for k, v in self._workspaces.items()]
+
+    def workspace_get(self, workspace_id):
+        if workspace_id in self._workspaces:
+            return {"workspace_id": workspace_id, "label": self._workspaces[workspace_id]}
+        return None
+
+    def worktree_list(self, workspace_id):
+        return self._worktrees.get(workspace_id, [])
+
+
+class ScopeTest(EnvTest):
+    def test_slugify(self):
+        self.assertEqual(scope.slugify("fireSOC"), "firesoc")
+        self.assertEqual(scope.slugify(" feat/orcinit "), "feat-orcinit")
+        self.assertEqual(scope.slugify("a" * 60), "a" * 40)
+        self.assertEqual(scope.slugify(""), "")
+
+    def test_scope_from_workspace_label(self):
+        client = StubHerdr(
+            panes=[{"pane_id": "w1:p1", "workspace_id": "w1"}],
+            workspaces={"w1": "fireSOC"},
+        )
+        os.environ["HERDR_PANE_ID"] = "w1:p1"
+        self.assertEqual(scope.resolve_scope(client), "firesoc")
+
+    def test_explicit_scope_wins(self):
+        client = StubHerdr(
+            panes=[{"pane_id": "w1:p1", "workspace_id": "w1"}],
+            workspaces={"w1": "fireSOC"},
+        )
+        os.environ["HERDR_PANE_ID"] = "w1:p1"
+        self.assertEqual(scope.resolve_scope(client, override=" lain "), "lain")
+        os.environ["ORCMAIL_SCOPE"] = "envscope"
+        self.assertEqual(scope.resolve_scope(client), "envscope")
+
+    def test_isolated_state_dir_disables_auto_scope(self):
+        client = StubHerdr(
+            panes=[{"pane_id": "w1:p1", "workspace_id": "w1"}],
+            workspaces={"w1": "fireSOC"},
+        )
+        os.environ["HERDR_PANE_ID"] = "w1:p1"
+        os.environ["ORCMAIL_STATE_DIR"] = "/tmp/isolated"
+        self.assertEqual(scope.resolve_scope(client), "")
+
+    def test_unresolvable_pane_is_legacy(self):
+        os.environ["HERDR_PANE_ID"] = ""
+        self.assertEqual(scope.resolve_scope(StubHerdr()), "")
+
+    def test_project_dir_prefers_foreground_cwd(self):
+        client = StubHerdr(panes=[{"pane_id": "w1:p1", "cwd": "/a",
+                                   "foreground_cwd": "/b"}])
+        self.assertEqual(scope.project_dir(client, "w1:p1"), "/b")
+
+    def test_scope_for_project_collision_suffix(self):
+        client = StubHerdr(
+            workspaces={"w1": "api"},
+            worktrees={"w1": [{"open_workspace_id": "w1", "path": "/work/a/api"}]},
+        )
+        self.assertEqual(scope.scope_for_project(client, "/work/a/api"), "api")
+        self.assertEqual(scope.scope_for_project(client, "/work/b/api"), "api-b")
+
+    def test_role_names_carry_the_scope(self):
+        self.assertEqual(scope.agent_name_for("orc", "firesoc"), "orc-firesoc")
+        self.assertEqual(scope.agent_name_for("agent", "firesoc", "reviewer"), "reviewer-firesoc")
+        self.assertEqual(scope.agent_name_for("agent", "firesoc"), "agent-firesoc-1")
 
 
 if __name__ == "__main__":
