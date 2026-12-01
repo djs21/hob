@@ -1,5 +1,9 @@
-# Runtime state and mailbox data
-state/
+# Runtime state and mailbox data: keep the folder skeleton, ignore its contents.
+# Exactly one level below state/ is tracked (.gitkeep); per-scope mail and board
+# files are created at runtime and stay ignored.
+state/**
+!state/*/
+!state/*/.gitkeep
 
 # Python bytecode and caches
 __pycache__/

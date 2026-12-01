@@ -5,13 +5,60 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 STATE_DIR="${ORCMAIL_STATE_DIR:-$REPO_DIR/state}"
-INBOX_DIR="$STATE_DIR/inbox"
-OUTBOX_DIR="$STATE_DIR/outbox"
-ARCHIVE_DIR="$STATE_DIR/archive"
-BOARD_DIR="$STATE_DIR/board"
-BOARD_ACTIVE_DIR="$BOARD_DIR/active"
-BOARD_ARCHIVE_DIR="$BOARD_DIR/archive"
-mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR" "$BOARD_ACTIVE_DIR" "$BOARD_ARCHIVE_DIR"
+
+# Scope = one project's mailbox. Empty scope means the legacy flat layout, which
+# stays the default so an existing installation keeps working unchanged.
+SCOPE_OVERRIDE=""   # --scope <slug> or ORCMAIL_SCOPE
+BRIEF_DIR=""
+set_scope_dirs() {
+    local scope="${1:-}"
+    if [ -n "$scope" ]; then
+        INBOX_DIR="$STATE_DIR/inbox/$scope"
+        OUTBOX_DIR="$STATE_DIR/outbox/$scope"
+        ARCHIVE_DIR="$STATE_DIR/archive/$scope"
+        BOARD_ACTIVE_DIR="$STATE_DIR/board/active/$scope"
+        BOARD_ARCHIVE_DIR="$STATE_DIR/board/archive/$scope"
+        BRIEF_DIR="$STATE_DIR/brief/$scope"
+    else
+        INBOX_DIR="$STATE_DIR/inbox"
+        OUTBOX_DIR="$STATE_DIR/outbox"
+        ARCHIVE_DIR="$STATE_DIR/archive"
+        BOARD_ACTIVE_DIR="$STATE_DIR/board/active"
+        BOARD_ARCHIVE_DIR="$STATE_DIR/board/archive"
+        BRIEF_DIR="$STATE_DIR/brief"
+    fi
+    mkdir -p "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR" \
+        "$BOARD_ACTIVE_DIR" "$BOARD_ARCHIVE_DIR" "$BRIEF_DIR"
+}
+
+# Legacy flat directories that stay readable while a scope is active. A message
+# written before scoping existed must not disappear from `inbox`/`read`/`ack`.
+mail_dirs() { # inbox|outbox|archive|brief
+    local kind="$1" scope="${SCOPE:-}"
+    if [ -n "$scope" ]; then
+        printf '%s\n' "$STATE_DIR/$kind/$scope" "$STATE_DIR/$kind"
+    else
+        printf '%s\n' "$STATE_DIR/$kind"
+    fi
+}
+
+board_dirs() { # active|archive
+    local kind="$1" scope="${SCOPE:-}"
+    if [ -n "$scope" ]; then
+        printf '%s\n' "$STATE_DIR/board/$kind/$scope" "$STATE_DIR/board/$kind"
+    else
+        printf '%s\n' "$STATE_DIR/board/$kind"
+    fi
+}
+
+# Read directory names on stdin, print matching files that exist.
+collect_files() { # pattern
+    local pattern="$1" dir
+    while IFS= read -r dir; do
+        [ -d "$dir" ] || continue
+        find "$dir" -maxdepth 1 -type f -name "$pattern" 2>/dev/null
+    done
+}
 
 HERDR_BIN="${HERDR_BIN_PATH:-$(command -v herdr 2>/dev/null || echo "")}"
 
@@ -126,6 +173,155 @@ slugify() {
 }
 
 # ------------------------------------------------------------------------------
+# Workspace / scope helpers
+# ------------------------------------------------------------------------------
+# A scope is the slug of the project directory, not the Herdr workspace id: ids
+# change between sessions, a directory name does not. Nothing is cached; every
+# call re-resolves through the socket API.
+call_herdr_workspace_list() {
+    if [ -n "${HERDR_WORKSPACE_LIST_CMD:-}" ]; then
+        bash -c "$HERDR_WORKSPACE_LIST_CMD"
+    else
+        "$HERDR_BIN" workspace list
+    fi
+}
+
+call_herdr_workspace_get() {
+    local ws="$1"
+    if [ -n "${HERDR_WORKSPACE_GET_CMD:-}" ]; then
+        bash -c "$HERDR_WORKSPACE_GET_CMD" "_" "$ws"
+    else
+        "$HERDR_BIN" workspace get "$ws"
+    fi
+}
+
+call_herdr_workspace_create() {
+    if [ -n "${HERDR_WORKSPACE_CREATE_CMD:-}" ]; then
+        bash -c "$HERDR_WORKSPACE_CREATE_CMD" "$@"
+    else
+        "$HERDR_BIN" workspace create "$@"
+    fi
+}
+
+call_herdr_agent_start() {
+    if [ -n "${HERDR_AGENT_START_CMD:-}" ]; then
+        bash -c "$HERDR_AGENT_START_CMD" "$@"
+    else
+        "$HERDR_BIN" agent start "$@"
+    fi
+}
+
+call_herdr_agent_rename() {
+    if [ -n "${HERDR_AGENT_RENAME_CMD:-}" ]; then
+        bash -c "$HERDR_AGENT_RENAME_CMD" "$@"
+    else
+        "$HERDR_BIN" agent rename "$@"
+    fi
+}
+
+pane_workspace() { # pane_id -> workspace_id
+    { call_herdr_pane_list 2>/dev/null || true; } | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for pane in (data.get("result", {}) or {}).get("panes", []):
+    if pane.get("pane_id") == sys.argv[1]:
+        print(pane.get("workspace_id") or "")
+        break
+' "$1"
+}
+
+pane_cwd() { # pane_id -> foreground_cwd or cwd
+    { call_herdr_pane_list 2>/dev/null || true; } | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for pane in (data.get("result", {}) or {}).get("panes", []):
+    if pane.get("pane_id") == sys.argv[1]:
+        print(pane.get("foreground_cwd") or pane.get("cwd") or "")
+        break
+' "$1"
+}
+
+panes_in_workspace() { # ws -> pane ids, one per line
+    { call_herdr_pane_list 2>/dev/null || true; } | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for pane in (data.get("result", {}) or {}).get("panes", []):
+    if pane.get("workspace_id") == sys.argv[1]:
+        print(pane.get("pane_id") or "")
+' "$1"
+}
+
+pane_agent_status() { # pane_id -> agent_status (empty when unknown/unlisted)
+    { call_herdr_pane_list 2>/dev/null || true; } | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for pane in (data.get("result", {}) or {}).get("panes", []):
+    if pane.get("pane_id") == sys.argv[1]:
+        print(pane.get("agent_status") or "")
+        break
+' "$1"
+}
+
+workspace_label() { # workspace_id -> label
+    call_herdr_workspace_get "$1" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+ws = data.get("result", {}).get("workspace") or {}
+print(ws.get("label") or "")
+' 2>/dev/null
+}
+
+workspaces_with_label() { # label -> workspace ids, one per line
+    call_herdr_workspace_list 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for ws in data.get("result", {}).get("workspaces", []):
+    if (ws.get("label") or "") == sys.argv[1]:
+        print(ws.get("workspace_id") or "")
+' "$1" 2>/dev/null
+}
+
+# Explicit scope wins, then the pane's workspace label. Empty means "legacy flat".
+resolve_scope() {
+    if [ -n "${SCOPE_OVERRIDE:-}" ]; then
+        slugify "$SCOPE_OVERRIDE"
+        return 0
+    fi
+    if [ -n "${ORCMAIL_SCOPE:-}" ]; then
+        slugify "$ORCMAIL_SCOPE"
+        return 0
+    fi
+    # An explicit state directory means an isolated run (tests, temp demos).
+    # Do not reach for the live session there: the suite must stay offline.
+    [ -n "${ORCMAIL_STATE_DIR:-}" ] && return 0
+    local pane="${HERDR_PANE_ID:-}" ws label
+    [ -z "$pane" ] && return 0
+    ws="$(pane_workspace "$pane" 2>/dev/null || true)"
+    [ -z "$ws" ] && return 0
+    label="$(workspace_label "$ws" 2>/dev/null || true)"
+    [ -z "$label" ] && return 0
+    slugify "$label"
+}
+
+# ------------------------------------------------------------------------------
 # Subcommand: whoami
 # ------------------------------------------------------------------------------
 cmd_whoami() {
@@ -171,6 +367,17 @@ cmd_orc() {
             *) shift ;;
         esac
     done
+
+    # (a0) A scope names its own Orc: orc-<scope>.
+    if [ -n "${SCOPE:-}" ]; then
+        local scoped_json
+        scoped_json="$(call_herdr_agent_get "orc-$SCOPE" 2>/dev/null || true)"
+        if [ -n "$scoped_json" ] && ! echo "$scoped_json" | grep -q '"error"'; then
+            [ "$explain" -eq 1 ] && echo "jalur: name:orc-$SCOPE (scope '$SCOPE' via agent get)"
+            echo "orc-$SCOPE"
+            return 0
+        fi
+    fi
 
     # (a) Check ORC_PANE if set, valid, and agent is pi
     if [ -n "${ORC_PANE:-}" ]; then
@@ -491,9 +698,8 @@ EOF
 # Subcommand: inbox [--unread]
 # ------------------------------------------------------------------------------
 cmd_inbox() {
-    shopt -s nullglob
-    local files=("$INBOX_DIR"/*.md)
-    shopt -u nullglob
+    local files=()
+    mapfile -t files < <(mail_dirs inbox | collect_files '*.md')
 
     if [ ${#files[@]} -eq 0 ]; then
         echo "(inbox kosong)"
@@ -534,8 +740,10 @@ cmd_read() {
         return 0
     fi
 
-    local found=""
-    for dir in "$INBOX_DIR" "$OUTBOX_DIR" "$ARCHIVE_DIR"; do
+    local found="" dir
+    local dirs=()
+    mapfile -t dirs < <( { mail_dirs inbox; mail_dirs outbox; mail_dirs archive; } )
+    for dir in "${dirs[@]}"; do
         if [ -f "$dir/$target" ]; then
             found="$dir/$target"
             break
@@ -551,9 +759,8 @@ cmd_read() {
     fi
 
     # Prefix search
-    shopt -s nullglob
-    local matches=("$INBOX_DIR"/*"$target"* "$OUTBOX_DIR"/*"$target"* "$ARCHIVE_DIR"/*"$target"*)
-    shopt -u nullglob
+    local matches=()
+    mapfile -t matches < <(find "${dirs[@]}" -maxdepth 1 -type f -name "*${target}*" 2>/dev/null)
     if [ ${#matches[@]} -eq 1 ] && [ -f "${matches[0]}" ]; then
         cat "${matches[0]}"
         return 0
@@ -573,19 +780,27 @@ cmd_ack() {
         return 2
     fi
 
-    local target_file=""
+    local target_file="" dir
     if [ -f "$target" ]; then
         target_file="$target"
-    elif [ -f "$INBOX_DIR/$target" ]; then
-        target_file="$INBOX_DIR/$target"
-    elif [ -f "$INBOX_DIR/${target}.md" ]; then
-        target_file="$INBOX_DIR/${target}.md"
     else
-        shopt -s nullglob
-        local matches=("$INBOX_DIR"/*"$target"*)
-        shopt -u nullglob
-        if [ ${#matches[@]} -eq 1 ] && [ -f "${matches[0]}" ]; then
-            target_file="${matches[0]}"
+        local dirs=()
+        mapfile -t dirs < <(mail_dirs inbox)
+        for dir in "${dirs[@]}"; do
+            if [ -f "$dir/$target" ]; then
+                target_file="$dir/$target"
+                break
+            elif [ -f "$dir/${target}.md" ]; then
+                target_file="$dir/${target}.md"
+                break
+            fi
+        done
+        if [ -z "$target_file" ]; then
+            local matches=()
+            mapfile -t matches < <(find "${dirs[@]}" -maxdepth 1 -type f -name "*${target}*" 2>/dev/null)
+            if [ ${#matches[@]} -eq 1 ] && [ -f "${matches[0]}" ]; then
+                target_file="${matches[0]}"
+            fi
         fi
     fi
 
@@ -617,12 +832,11 @@ cmd_status() {
         fi
     fi
 
-    shopt -s nullglob
-    local inbox_files=("$INBOX_DIR"/*.md)
-    local archive_files=("$ARCHIVE_DIR"/*.md)
-    local outbox_files=("$OUTBOX_DIR"/*.md)
-    local board_files=("$BOARD_ACTIVE_DIR"/*.json)
-    shopt -u nullglob
+    local inbox_files=() archive_files=() outbox_files=() board_files=()
+    mapfile -t inbox_files < <(mail_dirs inbox | collect_files '*.md')
+    mapfile -t archive_files < <(mail_dirs archive | collect_files '*.md')
+    mapfile -t outbox_files < <(mail_dirs outbox | collect_files '*.md')
+    mapfile -t board_files < <(board_dirs active | collect_files '*.json')
 
     echo ""
     echo "Mailbox Summary:"
@@ -640,6 +854,7 @@ cmd_doctor() {
     local fail_reason=""
 
     echo "=== orcmail doctor inspection ==="
+    echo "Scope aktif         : ${SCOPE:-(global/legacy)}"
 
     # 1. Self identity
     local my_id
@@ -687,6 +902,11 @@ cmd_doctor() {
     local inbox_count=("$INBOX_DIR"/*.md)
     shopt -u nullglob
     echo "Inbox un-acked      : ${#inbox_count[@]} message(s)"
+    local legacy_flat
+    legacy_flat="$(find "$STATE_DIR/inbox" -maxdepth 1 -type f -name '*.md' 2>/dev/null | wc -l)"
+    if [ "$legacy_flat" -gt 0 ] && [ -n "${SCOPE:-}" ]; then
+        echo "Peringatan migrasi  : $legacy_flat berkas datar; jalankan 'orcmail migrate-state --apply'"
+    fi
 
     # 5. Dry-run notification check
     if [ "$ready" -eq 1 ]; then
@@ -785,10 +1005,20 @@ format_relative_age() {
 # ------------------------------------------------------------------------------
 # Subcommand: board [ls|set|done|show]
 # ------------------------------------------------------------------------------
+find_board_order() { # pane -> path of the first active order file (scoped, then legacy)
+    local pane="$1" dir
+    while IFS= read -r dir; do
+        if [ -f "$dir/${pane}.json" ]; then
+            printf '%s' "$dir/${pane}.json"
+            return 0
+        fi
+    done < <(board_dirs active)
+    return 1
+}
+
 cmd_board_ls() {
-    shopt -s nullglob
-    local files=("$BOARD_ACTIVE_DIR"/*.json)
-    shopt -u nullglob
+    local files=()
+    mapfile -t files < <(board_dirs active | collect_files '*.json')
 
     if [ ${#files[@]} -eq 0 ]; then
         echo "(papan order kosong)"
@@ -910,7 +1140,8 @@ cmd_board_set() {
         return 2
     fi
 
-    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
+    local order_file
+    order_file="$(find_board_order "$pane")" || order_file="$BOARD_ACTIVE_DIR/${pane}.json"
     if [ -f "$order_file" ]; then
         if [ "$force" -ne 1 ]; then
             echo "orcmail board set: pane '$pane' sudah memiliki order aktif; gunakan --force untuk menimpa" >&2
@@ -952,8 +1183,9 @@ cmd_board_done() {
         return 2
     fi
 
-    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
-    if [ ! -f "$order_file" ]; then
+    local order_file
+    order_file="$(find_board_order "$pane")" || true
+    if [ -z "$order_file" ] || [ ! -f "$order_file" ]; then
         echo "orcmail board done: pane '$pane' tidak memiliki order aktif" >&2
         return 3
     fi
@@ -990,8 +1222,9 @@ cmd_board_show() {
         return 2
     fi
 
-    local order_file="$BOARD_ACTIVE_DIR/${pane}.json"
-    if [ ! -f "$order_file" ]; then
+    local order_file
+    order_file="$(find_board_order "$pane")" || true
+    if [ -z "$order_file" ] || [ ! -f "$order_file" ]; then
         echo "orcmail board show: pane '$pane' tidak memiliki order aktif" >&2
         return 3
     fi
@@ -1119,10 +1352,11 @@ cmd_idle() {
         a="$(echo "$line" | cut -f3)"
         st="$(echo "$line" | cut -f4)"
 
-        # Read active order if recorded on board
+        # Read active order if recorded on board (scoped, then legacy)
         local order=""
-        local order_file="$BOARD_ACTIVE_DIR/${p}.json"
-        if [ -f "$order_file" ]; then
+        local order_file
+        order_file="$(find_board_order "$p")" || true
+        if [ -n "$order_file" ] && [ -f "$order_file" ]; then
             if command -v jq >/dev/null 2>&1; then
                 order="$(jq -r '.order // empty' "$order_file" 2>/dev/null || true)"
             else
@@ -1202,6 +1436,14 @@ Usage:
       Display availability board across all panes (idle, working, blocked).
   orcmail doctor
       Inspect identity, Orc reachability, socket, and print readiness verdict.
+  orcmail orcinit <orc|agent> <agent-kind> [scope] [--name N] [--bind] [--takeover] [--brief] [--dry-run]
+      Initiate this pane as that scope's Orc or worker in one command.
+  orcmail migrate-state [--apply]
+      Move flat legacy mail into per-scope directories (dry-run by default).
+
+Global:
+  --scope <slug>   atau ORCMAIL_SCOPE: pilih kotak surat satu project.
+                   Tanpa scope, layout datar lama dipakai (kompatibel).
 
 Exit Codes:
   0: Success / ORCMAIL SIAP
@@ -1210,6 +1452,331 @@ Exit Codes:
   3: Order delivery pending / Pane does not have active order on board
   4: Order delivery failure / Deal verification timeout
 EOF
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: migrate-state [--apply]
+# ------------------------------------------------------------------------------
+front_matter_field() { # file field
+    sed -n '/^---$/,/^---$/p' "$1" | grep "^$2:" | head -1 | sed "s/^$2:[[:space:]]*//"
+}
+scope_of_pane() { # pane -> scope slug from its workspace label (empty when unknown)
+    local ws label
+    ws="$(pane_workspace "$1" 2>/dev/null || true)"
+    [ -z "$ws" ] && return 0
+    label="$(workspace_label "$ws" 2>/dev/null || true)"
+    [ -z "$label" ] && return 0
+    slugify "$label"
+}
+
+cmd_migrate_state() {
+    local apply=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --apply) apply=1; shift ;;
+            --dry-run) apply=0; shift ;;
+            *) echo "orcmail migrate-state: opsi tidak dikenal: $1" >&2; return 2 ;;
+        esac
+    done
+
+    local moved=0 f kind pane scope dest base
+    for kind in inbox outbox archive; do
+        for f in "$STATE_DIR/$kind"/*.md; do
+            [ -f "$f" ] || continue
+            if [ "$kind" = "outbox" ]; then
+                pane="$(front_matter_field "$f" to)"
+            else
+                pane="$(front_matter_field "$f" from_pane)"
+            fi
+            scope="$(scope_of_pane "$pane")"
+            [ -z "$scope" ] && scope="legacy"
+            dest="$STATE_DIR/$kind/$scope/$(basename "$f")"
+            printf 'MOVE %s -> %s\n' "$f" "$dest"
+            if [ "$apply" -eq 1 ]; then
+                mkdir -p "$(dirname "$dest")"
+                mv -n "$f" "$dest"
+            fi
+            moved=$((moved + 1))
+        done
+    done
+
+    for kind in active archive; do
+        for f in "$STATE_DIR/board/$kind"/*.json; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f" .json)"
+            # archive names look like <timestamp>-<pane>; both carry a pane id with a colon
+            pane="$(printf '%s' "$base" | grep -oE '[A-Za-z0-9_]+:[A-Za-z0-9_]+' | tail -1)"
+            scope="$(scope_of_pane "$pane")"
+            [ -z "$scope" ] && scope="legacy"
+            dest="$STATE_DIR/board/$kind/$scope/$(basename "$f")"
+            printf 'MOVE %s -> %s\n' "$f" "$dest"
+            if [ "$apply" -eq 1 ]; then
+                mkdir -p "$(dirname "$dest")"
+                mv -n "$f" "$dest"
+            fi
+            moved=$((moved + 1))
+        done
+    done
+
+    if [ "$moved" -eq 0 ]; then
+        echo "migrate-state: tidak ada berkas datar untuk dipindahkan"
+    elif [ "$apply" -eq 1 ]; then
+        echo "migrate-state: $moved berkas dipindahkan"
+    else
+        echo "migrate-state: $moved berkas akan dipindahkan (dry-run; pakai --apply)"
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Subcommand: orcinit <orc|agent> <kind> [scope]
+# ------------------------------------------------------------------------------
+ORCINIT_KINDS="pi claude codex gemini cursor devin agy cline omp mastracode opencode copilot kimi kiro droid amp grok hermes kilo qodercli qwen letta maki muse"
+
+workspace_project_dir() { # ws -> project checkout path (empty when not a worktree workspace)
+    if [ -n "${HERDR_WORKTREE_LIST_CMD:-}" ]; then
+        bash -c "$HERDR_WORKTREE_LIST_CMD" "_" "$1"
+    else
+        "$HERDR_BIN" worktree list --workspace "$1"
+    fi | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+res = data.get("result", {}) or {}
+for wt in res.get("worktrees", []):
+    if wt.get("open_workspace_id") == sys.argv[1]:
+        print(wt.get("path") or "")
+        break
+' "$1" 2>/dev/null
+}
+
+agent_pane() { # agent name -> pane id (empty when not found)
+    local raw
+    raw="$(call_herdr_agent_get "$1" 2>/dev/null || true)"
+    if [ -z "$raw" ] || echo "$raw" | grep -q '"error"'; then
+        return 0
+    fi
+    extract_field "$raw" "pane_id"
+}
+
+orcinit_usage() {
+    cat >&2 <<'EOF'
+Usage: orcmail orcinit <orc|agent> <agent-kind> [scope] [options]
+  --name <slug>   nama peran eksplisit (suffix -<scope> selalu ditempel)
+  --bind          jangan buat/buka workspace; pane harus sudah di scope itu
+  --takeover      ganti Orc lama (di-rename retired-orc-<scope>-<HHMMSS>)
+  --brief         kirim satu baris "BRIEF <path> :: baca dan ikuti"
+  --dry-run       cetak rencana, tidak mengubah apa pun
+EOF
+}
+
+cmd_orcinit() {
+    local role="${1:-}"
+    [ -n "$role" ] || { orcinit_usage; return 2; }
+    shift || true
+    local kind="${1:-}"
+    [ -n "$kind" ] || { orcinit_usage; return 2; }
+    shift || true
+
+    local scope_arg=""
+    case "${1:-}" in
+        ''|'-'*) ;;
+        *) scope_arg="$1"; shift || true ;;
+    esac
+
+    local name="" bind=0 takeover=0 brief=0 dry_run=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --name) name="$(slugify "${2:-}")"; shift 2 || shift ;;
+            --name=*) name="$(slugify "${1#*=}")"; shift ;;
+            --bind) bind=1; shift ;;
+            --takeover) takeover=1; shift ;;
+            --brief) brief=1; shift ;;
+            --dry-run) dry_run=1; shift ;;
+            -h|--help) orcinit_usage; return 0 ;;
+            *) echo "orcinit: opsi tidak dikenal: $1" >&2; orcinit_usage; return 2 ;;
+        esac
+    done
+
+    case "$role" in
+        orc|agent) ;;
+        *) echo "orcinit: peran tidak sah: '$role' (orc|agent)" >&2; return 2 ;;
+    esac
+    case " $ORCINIT_KINDS " in
+        *" $kind "*) ;;
+        *) echo "orcinit: kind tidak didukung: '$kind'" >&2; return 2 ;;
+    esac
+
+    local self="${HERDR_PANE_ID:-}"
+    if [ -z "$self" ]; then
+        echo "orcinit: HERDR_PANE_ID kosong; jalankan di dalam pane Herdr" >&2
+        return 2
+    fi
+
+    local proj_dir
+    proj_dir="$(pane_cwd "$self" 2>/dev/null || true)"
+    proj_dir="${proj_dir:-$PWD}"
+
+    local scope
+    if [ -n "$scope_arg" ]; then
+        scope="$(slugify "$scope_arg")"
+    elif [ -n "${SCOPE_OVERRIDE:-}" ]; then
+        scope="$(slugify "$SCOPE_OVERRIDE")"
+    else
+        scope="$(slugify "$(basename "$proj_dir")")"
+    fi
+    [ -n "$scope" ] || { echo "orcinit: tidak bisa menentukan scope dari '$proj_dir'" >&2; return 2; }
+
+    # A same-named project elsewhere on the machine gets <name>-<parent> so two
+    # projects never share a mailbox by accident.
+    local existing_ws
+    existing_ws="$(workspaces_with_label "$scope" | head -1)"
+    if [ -n "$existing_ws" ]; then
+        local other_dir
+        other_dir="$(workspace_project_dir "$existing_ws" 2>/dev/null || true)"
+        if [ -n "$other_dir" ] && [ "$(basename "$other_dir")" != "$(basename "$proj_dir")" ]; then
+            scope="$(slugify "$(basename "$proj_dir")-$(basename "$(dirname "$proj_dir")")")"
+            existing_ws="$(workspaces_with_label "$scope" | head -1)"
+        fi
+    fi
+
+    local ws="" target="$self" plan_prefix=""
+    if [ "$bind" -eq 1 ]; then
+        ws="$(pane_workspace "$self" 2>/dev/null || true)"
+        if [ -z "$ws" ]; then
+            echo "orcinit --bind: pane '$self' tidak punya workspace" >&2
+            return 2
+        fi
+        local lbl
+        lbl="$(workspace_label "$ws" 2>/dev/null || true)"
+        if [ "$(slugify "$lbl")" != "$scope" ]; then
+            echo "orcinit --bind: pane di workspace '$lbl', bukan scope '$scope'" >&2
+            return 3
+        fi
+        target="$self"
+    elif [ -n "$existing_ws" ]; then
+        ws="$existing_ws"
+        local self_ws
+        self_ws="$(pane_workspace "$self" 2>/dev/null || true)"
+        if [ "$self_ws" = "$ws" ]; then
+            target="$self"
+        else
+            echo "orcinit: scope '$scope' sudah punya workspace $ws; jalankan dari pane di workspace itu atau pakai --bind" >&2
+            return 3
+        fi
+    else
+        if [ "$dry_run" -eq 1 ]; then
+            target="<pane-baru>"
+        else
+            local created
+            created="$(call_herdr_workspace_create --cwd "$proj_dir" --label "$scope" 2>/dev/null || true)"
+            if [ -z "$created" ] || echo "$created" | grep -q '"error"'; then
+                echo "orcinit: gagal membuat workspace '$scope': $created" >&2
+                return 4
+            fi
+            ws="$(printf '%s' "$created" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])' 2>/dev/null)"
+            target="$(printf '%s' "$created" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)"
+        fi
+    fi
+
+    local desired
+    if [ "$role" = "orc" ]; then
+        desired="orc-$scope"
+    elif [ -n "$name" ]; then
+        desired="$name-$scope"
+    else
+        local n=1
+        while [ -n "$(agent_pane "agent-$scope-$n")" ]; do n=$((n + 1)); done
+        desired="agent-$scope-$n"
+    fi
+
+    local retired=""
+    if [ "$role" = "orc" ]; then
+        local holder_pane
+        holder_pane="$(agent_pane "orc-$scope")"
+        if [ -n "$holder_pane" ] && [ "$holder_pane" = "$target" ]; then
+            printf 'ORCINIT SIAP: pane %s sudah menjadi %s (scope %s)\n' "$target" "$desired" "$scope"
+            return 0
+        elif [ -n "$holder_pane" ]; then
+            if [ "$takeover" -eq 1 ]; then
+                retired="retired-orc-$scope-$(date -u +%H%M%S)"
+            else
+                echo "orcinit: scope '$scope' sudah punya Orc di pane $holder_pane; pakai --takeover untuk menggantikan" >&2
+                return 3
+            fi
+        fi
+    fi
+
+    local brief_path="$STATE_DIR/brief/$scope/brief-$role.md"
+    local export_line="export ORCMAIL_SCOPE=$scope"
+
+    if [ "$dry_run" -eq 1 ]; then
+        printf 'PLAN scope=%s workspace=%s target=%s agent=%s kind=%s brief=%s\n' \
+            "$scope" "${ws:-<baru>}" "$target" "$desired" "$kind" "$brief_path"
+        [ -n "$retired" ] && printf 'PLAN rename-holder orc-%s -> %s\n' "$scope" "$retired"
+        [ "$brief" -eq 1 ] && printf 'PLAN prompt %s: BRIEF %s :: baca dan ikuti\n' "$target" "$brief_path"
+        return 0
+    fi
+
+    if [ -n "$retired" ]; then
+        call_herdr_agent_rename "$(agent_pane "orc-$scope")" "$retired" >/dev/null 2>&1 || true
+    fi
+
+    local cur
+    cur="$(call_herdr_agent_get "$target" 2>/dev/null || true)"
+    if [ -n "$cur" ] && ! echo "$cur" | grep -q '"error"'; then
+        call_herdr_agent_rename "$target" "$desired" >/dev/null 2>&1 || {
+            echo "orcinit: gagal menamai ulang agen di pane $target menjadi '$desired'" >&2
+            return 4
+        }
+    else
+        call_herdr_agent_start "$desired" --kind "$kind" --pane "$target" >/dev/null 2>&1 || {
+            echo "orcinit: gagal memulai '$kind' di pane $target" >&2
+            return 4
+        }
+    fi
+
+    if [ -z "$(agent_pane "$desired")" ]; then
+        echo "orcinit: agen '$desired' tidak muncul setelah inisiasi" >&2
+        return 4
+    fi
+
+    mkdir -p "$(dirname "$brief_path")"
+    {
+        printf '# Brief %s — scope %s\n\n' "$role" "$scope"
+        printf 'Peran   : %s (%s)\n' "$role" "$desired"
+        printf 'Scope   : %s\n' "$scope"
+        printf 'Pane    : %s\n' "$target"
+        printf 'Proyek  : %s\n\n' "$proj_dir"
+        printf '## Kontrak\n\n'
+        printf -- '- Bootstrap tiap order: `bin/orcmail doctor`; bila TIDAK SIAP, berhenti dan lapor.\n'
+        printf -- '- Identitas: %s\n' "$export_line"
+        printf -- '- Lapor: `bin/orcmail report "<subjek>" --file <berkas>` atau `orc-notice done "<satu baris>"`.\n'
+        printf -- '- Butuh keputusan: `bin/orcmail ask "<subjek>" --text "<rincian>"`.\n'
+        printf -- '- Hasil panjang wajib ke berkas; jangan hanya di scrollback.\n'
+        printf -- '- Dilarang `git commit`, `git push`, dan `sbeads close` (wewenang Orc).\n'
+        printf -- '- Tanpa `sleep` menunggu balasan; akhiri turn setelah lapor.\n'
+        if [ "$role" = "orc" ]; then
+            printf -- '- Sebagai Orc: `orcmail order <pane>` hanya ke pane idle/done; `orcmail deal <pane> <1-4>` untuk dialog izin.\n'
+        fi
+    } > "$brief_path"
+
+    if [ "$brief" -eq 1 ]; then
+        local abs_brief
+        abs_brief="$(readlink -f "$brief_path" 2>/dev/null || realpath "$brief_path")"
+        call_herdr_agent_prompt "$target" "BRIEF $abs_brief :: baca dan ikuti" >/dev/null 2>&1 || true
+    fi
+
+    printf 'ORCINIT SIAP\n'
+    printf '  scope     : %s\n' "$scope"
+    printf '  workspace : %s\n' "${ws:-<baru>}"
+    printf '  pane      : %s\n' "$target"
+    printf '  agen      : %s (%s)\n' "$desired" "$kind"
+    printf '  brief     : %s\n' "$brief_path"
+    printf '  export    : %s\n' "$export_line"
+    return 0
 }
 
 # ------------------------------------------------------------------------------
@@ -1222,6 +1789,20 @@ fi
 cmd="${1:-}"
 [ -z "$cmd" ] && { show_help; exit 2; }
 shift || true
+
+# Global --scope is stripped here so every subcommand accepts it uniformly.
+global_args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --scope) SCOPE_OVERRIDE="${2:-}"; shift 2 || shift ;;
+        --scope=*) SCOPE_OVERRIDE="${1#*=}"; shift ;;
+        *) global_args+=("$1"); shift ;;
+    esac
+done
+set -- "${global_args[@]}"
+
+SCOPE="$(resolve_scope 2>/dev/null || true)"
+set_scope_dirs "$SCOPE"
 
 case "$cmd" in
     whoami) cmd_whoami "$@" ;;
@@ -1237,6 +1818,8 @@ case "$cmd" in
     status) cmd_status "$@" ;;
     idle) cmd_idle "$@" ;;
     doctor) cmd_doctor "$@" ;;
+    orcinit) cmd_orcinit "$@" ;;
+    migrate-state) cmd_migrate_state "$@" ;;
     -h|--help|help) show_help ;;
     *) echo "orcmail: subperintah tidak dikenal: $cmd" >&2; show_help >&2; exit 2 ;;
 esac

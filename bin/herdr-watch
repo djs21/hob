@@ -309,7 +309,36 @@ def blocked_reason(path: str, pane_id: str, lines: int = REASON_LINES) -> str:
 # ------------------------------------------------------------------- notify
 
 
-def notify(kind: str, pane_id: str, agent: str, body: str) -> None:
+def slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").strip().lower()).strip("-")
+    return slug[:40]
+
+
+def workspace_scope(socket_path: str, workspace_id: str, is_replay: bool = False) -> str:
+    """Label of a workspace -> scope slug. Empty when it cannot be resolved."""
+    if not workspace_id:
+        return ""
+    raw = os.environ.get("HERDR_WATCH_WORKSPACE_LABELS")
+    if raw:
+        try:
+            return slugify(json.loads(raw).get(workspace_id, ""))
+        except Exception:  # noqa: BLE001 - a broken fixture must not stop the watch
+            return ""
+    if is_replay:
+        return ""
+    try:
+        rpc = Rpc(socket_path)
+        try:
+            out = rpc.call("ws-scope", "workspace.get", {"workspace_id": workspace_id})
+        finally:
+            rpc.close()
+        label = ((out.get("result") or {}).get("workspace") or {}).get("label") or ""
+        return slugify(label)
+    except Exception:  # noqa: BLE001 - a failed lookup falls back to global resolution
+        return ""
+
+
+def notify(kind: str, pane_id: str, agent: str, body: str, scope: str = "") -> None:
     notice = os.environ.get("ORC_NOTICE", os.path.expanduser(DEFAULT_NOTICE))
     if not os.path.exists(notice):
         log(f"{notice} missing; no {kind} notice sent for {pane_id}")
@@ -319,6 +348,8 @@ def notify(kind: str, pane_id: str, agent: str, body: str) -> None:
     # The watcher is not a pane. Name it in the notice instead of shipping
     # "unknown-pane" and making the Orc wonder who is talking.
     env.setdefault("HERDR_PANE_ID", "watcher")
+    if scope:
+        env["ORCMAIL_SCOPE"] = scope
     try:
         proc = subprocess.run([notice, kind.lower(), payload], env=env, timeout=30,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
@@ -426,6 +457,8 @@ def handle_event(panel: dict, args, notify_states: set[str]) -> None:
     if prev is not None and prev == state:
         return
 
+    scope = workspace_scope(args.socket, panel.get("workspace_id") or "",
+                           is_replay=bool(args.replay_file))
     reason = ""
     if state == "blocked":
         reason = blocked_reason(args.socket, pane_id, args.reason_lines)
@@ -437,7 +470,7 @@ def handle_event(panel: dict, args, notify_states: set[str]) -> None:
     if not should_notify(pane_id, state, prev, reason, notify_states, args.debounce):
         return
     if not args.print_only:
-        notify(state.upper() if state != "idle" else "IDLE", pane_id, agent, reason or "turn ended")
+        notify(state.upper() if state != "idle" else "IDLE", pane_id, agent, reason or "turn ended", scope)
 
 
 def watch_pane(pane_id: str, args, notify_states: set[str]) -> int:
@@ -626,7 +659,9 @@ def main(argv: list[str]) -> int:
         emit(f"{time.strftime('%H:%M:%S')} {pane_id} blocked (at startup) {agent.get('agent') or '?'}")
         if not args.print_only and should_notify(pane_id, "blocked", None, reason,
                                                  notify_states, args.debounce):
-            notify("BLOCKED", pane_id, agent.get("agent") or "?", reason)
+            notify("BLOCKED", pane_id, agent.get("agent") or "?",
+                   reason, workspace_scope(args.socket, agent.get("workspace_id") or "",
+                                           is_replay=bool(args.replay_file)))
 
     threads: dict[str, threading.Thread] = {}
     for agent in agents:

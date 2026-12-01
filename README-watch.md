@@ -118,3 +118,14 @@ the unreadable-pane fallback.
   a bug, but it means the unit should stay up.
 - `done` notices carry the pane's last visible line, which can be a UI footer
   rather than a summary; treat it as a hint, and read the report for substance.
+
+## Scope
+
+Each status event carries a `workspace_id`. The watcher maps that workspace to its
+project scope (slug of the workspace label) and passes `ORCMAIL_SCOPE` to
+`orc-notice`, so a blocked pane in project `firesoc` wakes `orc-firesoc` instead
+of whichever pi pane happened to be the only one. When the scope cannot be
+resolved, resolution falls back to the global ladder described above.
+
+`HERDR_WATCH_WORKSPACE_LABELS` injects a `{"<workspace_id>": "<label>"}` map for
+tests; the suite uses it so replay runs stay offline.

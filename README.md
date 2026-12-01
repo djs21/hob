@@ -133,6 +133,67 @@ Notifikasi ke Orc dikirimkan melalui injeksi ketikan (`herdr agent prompt`). Kel
 
 ---
 
+## 2b. Inisiasi Satu Perintah: `orcinit` & Scope per Project
+
+Sebelumnya, menyiapkan satu pane menjadi Orc atau pekerja menuntut empat langkah
+manual (start agen, beri nama, tahu workspace-nya, ingat direktori kotak surat).
+`orcinit` menggantinya dengan satu perintah:
+
+```bash
+# dari dalam pane Herdr mana pun
+orcmail orcinit orc pi                 # pane ini jadi Orc untuk project di cwd-nya
+orcmail orcinit agent codex            # pane ini jadi pekerja
+orcmail orcinit agent claude --name reviewer --brief
+orcmail orcinit orc pi --dry-run       # cetak rencana, tidak mengubah apa pun
+```
+
+Scope adalah **slug nama folder project** (mis. `firesoc`), bukan ID workspace:
+ID berganti tiap sesi, nama folder tidak. Workspace Herdr diberi label yang sama
+saat dibuat, tetapi identitas sebenarnya tetap folder project — mengganti label
+tidak memindahkan kotak surat.
+
+| Peran | Nama agen default | Dengan `--name reviewer` |
+|---|---|---|
+| Orc | `orc-<scope>` | `orc-<scope>` |
+| Pekerja | `agent-<scope>-<n>` | `reviewer-<scope>` |
+
+Aturan yang ditegakkan:
+
+- **satu Orc per scope** — menjalankan ulang di pane yang sama aman (exit 0),
+  pane lain yang memegang peran ditolak (exit 3) kecuali `--takeover`
+  (Orc lama di-rename `retired-orc-<scope>-<HHMMSS>`);
+- **`--bind`** memakai workspace yang sudah ada dan menolak bila pane berada di
+  workspace lain;
+- **brief** selalu ditulis ke `state/brief/<scope>/brief-<peran>.md`; dengan
+  `--brief` satu baris pointer (`BRIEF <path> :: baca dan ikuti`) dikirim ke agen.
+
+### Kotak surat per scope
+
+```
+state/inbox/<scope>/*.md          state/board/active/<scope>/*.json
+state/outbox/<scope>/*.md         state/board/archive/<scope>/*.json
+state/archive/<scope>/*.md        state/brief/<scope>/*.md
+```
+
+Isi `state/` tetap di-ignore; yang ter-commit hanya kerangkanya:
+`state/{inbox,outbox,archive,board,brief}/.gitkeep`.
+
+Pemakaian lama tetap jalan: tanpa `--scope`/`ORCMAIL_SCOPE` dan tanpa workspace
+yang bisa di-resolve, semua perintah memakai layout datar lama. Saat scope aktif,
+`inbox`/`read`/`ack` juga membaca berkas datar, jadi surat belum termigrasi tidak
+pernah menghilang.
+
+### Migrasi surat lama
+
+```bash
+orcmail migrate-state                # dry-run: cetak rencana MOVE
+orcmail migrate-state --apply        # pindahkan
+```
+
+Scope tiap surat diambil dari `from_pane` (inbox/archive) atau `to` (outbox) →
+workspace → label → slug, dengan fallback `legacy`. `cwd` sengaja **tidak**
+dipakai: satu pane bisa menjalankan perintah di project lain.
+
 ## 3. Papan Order (`orcmail board`)
 
 Papan order adalah fitur pencatatan lokal untuk melacak order aktif di setiap pane tanpa membutuhkan daemon tambahan.

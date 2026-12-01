@@ -33,7 +33,7 @@ not_ok() {
 # A notice stub: records every call, and can be told to fail.
 cat >"$TMP/fake-notice" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\t%s\t%s\n' "$1" "$2" "$*" >> "$NOTICE_LOG"
+printf '%s\t%s\t%s\tscope=%s\n' "$1" "$2" "$*" "${ORCMAIL_SCOPE:-}" >> "$NOTICE_LOG"
 if [ "${FAIL_NOTICE:-0}" = "1" ]; then exit 4; fi
 exit 0
 STUB
@@ -45,13 +45,14 @@ run_watch() { # $1 = replay file, rest = extra args
 	NOTICE_LOG="$TMP/notice.log" ORC_NOTICE="$TMP/fake-notice" \
 		HERDR_WATCH_READ_FIXTURE="${READ_FIXTURE:-$FIX/blocked-podman-dialog.txt}" \
 		FAIL_NOTICE="${FAIL_NOTICE:-0}" \
+		HERDR_WATCH_WORKSPACE_LABELS="${WORKSPACE_LABELS:-}" \
 		python3 "$WATCH" --replay-file "$replay" --no-state \
 		--debounce "${DEBOUNCE:-0}" "$@" >"$TMP/out.log" 2>"$TMP/err.log"
 }
 
 reset_log() { : >"$TMP/notice.log"; }
 
-printf '1..12\n'
+printf '1..13\n'
 
 # 1. a blocked pane produces exactly one notice
 reset_log
@@ -187,4 +188,17 @@ if [ "$fail" -gt 0 ]; then
 	printf '# %d of %d failed\n' "$fail" "$count"
 	exit 1
 fi
+# ---------------------------------------------------------------------------
+# 13. scope: a notice for a pane carries the workspace's scope, so the Orc that
+#     gets woken is the one that owns that project.
+# ---------------------------------------------------------------------------
+reset_log
+WORKSPACE_LABELS='{"wG":"fireSOC"}' run_watch "$FIX/events-blocked.jsonl"
+if grep -q 'scope=firesoc' "$TMP/notice.log"; then
+	ok "blocked notice carries the workspace scope (ORCMAIL_SCOPE=firesoc)"
+else
+	not_ok "blocked notice carries the workspace scope (ORCMAIL_SCOPE=firesoc)" \
+		"notice log: $(cat "$TMP/notice.log" 2>/dev/null)"
+fi
+
 printf '# all %d passed\n' "$count"

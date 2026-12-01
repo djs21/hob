@@ -84,6 +84,18 @@ bin/orcmail board ls
 # Lihat pane mana yang kosong sekarang (ketersediaan, bukan pekerjaan)
 bin/orcmail idle
 
+# Inisiasi pane sebagai Orc/pekerja untuk satu project (scope = folder project)
+bin/orcmail orcinit orc pi
+bin/orcmail orcinit agent codex --name reviewer --brief
+bin/orcmail orcinit orc pi firesoc --dry-run
+
+# Pilih kotak surat satu project (opsional; tanpa ini layout datar lama dipakai)
+bin/orcmail inbox --scope firesoc
+
+# Migrasi surat lama ke state/<jenis>/<scope>/ (dry-run default)
+bin/orcmail migrate-state
+bin/orcmail migrate-state --apply
+
 # Jalankan pengujian penuh (TAP)
 make test
 
