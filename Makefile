@@ -97,7 +97,10 @@ uninstall:
 	else \
 		echo "Notice: herdr-watch service not stopped (pass CONFIRM=1 to stop and disable running service)"; \
 	fi
-	rm -f $(PREFIX)/bin/orcmail $(PREFIX)/bin/herdr-watch $(PREFIX)/bin/orc-notice $(PREFIX)/bin/orcmail-test
+	@for name in orcmail orcinit orc-notice herdr-watch \
+	             orcmail-test orcinit-test orc-notice-test; do \
+		rm -f "$(PREFIX)/bin/$$name"; \
+	done
 	rm -f $(SYSTEMD_USER_DIR)/herdr-watch.service
 	systemctl --user daemon-reload 2>/dev/null || true
 	@echo "Symlinks removed."
