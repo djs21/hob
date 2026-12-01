@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=36
+TOTAL_TESTS=37
 PASSED=0
 FAILED=0
 
@@ -940,6 +940,19 @@ STUB
     fi
 }
 
+test_37() { # scope boleh muncul setelah flag
+    : > "$TEST_TMP/started"
+    orcinit_fixture_stateful
+    local out ret=0
+    out="$("$ORCMAIL" orcinit agent codex --name reviewer firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TEST_TMP/start.log" 2>/dev/null; then
+        report_tap 37 "orcinit menerima scope setelah flag (--name X <scope>)" 0
+    else
+        report_tap 37 "orcinit menerima scope setelah flag (--name X <scope>)" 1 "exit=$ret out=$out"
+    fi
+    orcinit_cleanup
+}
+
 # Run all tests
 test_1
 test_2
@@ -977,6 +990,7 @@ test_33
 test_34
 test_35
 test_36
+test_37
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

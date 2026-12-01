@@ -1580,12 +1580,9 @@ cmd_orcinit() {
     [ -n "$kind" ] || { orcinit_usage; return 2; }
     shift || true
 
+    # The scope is positional, but unlike the usage line it may appear after the
+    # flags: `orcinit agent pi --name reviewer proj` must not be a trap.
     local scope_arg=""
-    case "${1:-}" in
-        ''|'-'*) ;;
-        *) scope_arg="$1"; shift || true ;;
-    esac
-
     local name="" bind=0 takeover=0 brief=0 dry_run=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -1596,7 +1593,17 @@ cmd_orcinit() {
             --brief) brief=1; shift ;;
             --dry-run) dry_run=1; shift ;;
             -h|--help) orcinit_usage; return 0 ;;
-            *) echo "orcinit: opsi tidak dikenal: $1" >&2; orcinit_usage; return 2 ;;
+            -*) echo "orcinit: opsi tidak dikenal: $1" >&2; orcinit_usage; return 2 ;;
+            *)
+                if [ -z "$scope_arg" ]; then
+                    scope_arg="$1"
+                else
+                    echo "orcinit: argumen tak dikenal: '$1' (scope sudah '$scope_arg')" >&2
+                    orcinit_usage
+                    return 2
+                fi
+                shift
+                ;;
         esac
     done
 
