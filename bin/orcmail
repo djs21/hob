@@ -203,6 +203,23 @@ call_herdr_workspace_create() {
     fi
 }
 
+call_herdr_pane_split() { # pane cwd -> new pane id
+    local out
+    if [ -n "${HERDR_PANE_SPLIT_CMD:-}" ]; then
+        out="$(bash -c "$HERDR_PANE_SPLIT_CMD" "_" "$1" "$2")"
+    else
+        out="$("$HERDR_BIN" pane split --pane "$1" --direction right --cwd "$2" --no-focus)"
+    fi
+    printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    print(((data.get("result") or {}).get("pane") or {}).get("pane_id") or "")
+except Exception:
+    pass
+'
+}
+
 call_herdr_agent_start() {
     if [ -n "${HERDR_AGENT_START_CMD:-}" ]; then
         bash -c "$HERDR_AGENT_START_CMD" "$@"
@@ -1731,8 +1748,19 @@ cmd_orcinit() {
         call_herdr_agent_rename "$(agent_pane "orc-$scope")" "$retired" >/dev/null 2>&1 || true
     fi
 
-    local cur
+    # Herdr starts an agent only in a pane whose shell sits at the prompt. While
+    # orcinit runs, this pane has orcmail in the foreground, so a start needs a
+    # sibling pane; renaming an agent that already runs needs no split.
+    local cur fresh_note=""
     cur="$(call_herdr_agent_get "$target" 2>/dev/null || true)"
+    if { [ -z "$cur" ] || echo "$cur" | grep -q '"error"'; } && [ "$target" = "$self" ]; then
+        local sibling
+        sibling="$(call_herdr_pane_split "$self" "$proj_dir" 2>/dev/null || true)"
+        if [ -n "$sibling" ]; then
+            target="$sibling"
+            fresh_note=" (pane baru: pane pemanggil sedang menjalankan orcmail)"
+        fi
+    fi
     if [ -n "$cur" ] && ! echo "$cur" | grep -q '"error"'; then
         call_herdr_agent_rename "$target" "$desired" >/dev/null 2>&1 || {
             echo "orcinit: gagal menamai ulang agen di pane $target menjadi '$desired'" >&2
@@ -1779,7 +1807,7 @@ cmd_orcinit() {
     printf 'ORCINIT SIAP\n'
     printf '  scope     : %s\n' "$scope"
     printf '  workspace : %s\n' "${ws:-<baru>}"
-    printf '  pane      : %s\n' "$target"
+    printf '  pane      : %s%s\n' "$target" "$fresh_note"
     printf '  agen      : %s (%s)\n' "$desired" "$kind"
     printf '  brief     : %s\n' "$brief_path"
     printf '  export    : %s\n' "$export_line"

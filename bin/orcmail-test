@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=37
+TOTAL_TESTS=38
 PASSED=0
 FAILED=0
 
@@ -716,6 +716,7 @@ orcinit_fixture() { # $1 = fake agent_get body, $2 = extra pane list JSON (optio
     export HERDR_AGENT_RENAME_CMD="echo \"rename \$0 \$@\" >> $TEST_TMP/rename.log; echo '{\"result\":{}}'"
     export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TEST_TMP/prompt.log; echo '{\"result\":{}}'"
     export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
+    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
 }
 
 orcinit_fixture_stateful() { # agent_get knows the names agent_start has launched
@@ -728,12 +729,13 @@ orcinit_fixture_stateful() { # agent_get knows the names agent_start has launche
     export HERDR_AGENT_RENAME_CMD="echo \"rename \$0 \$@\" >> $TEST_TMP/rename.log; echo '{\"result\":{}}'"
     export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TEST_TMP/prompt.log; echo '{\"result\":{}}'"
     export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
+    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
 }
 
 orcinit_cleanup() {
     unset HERDR_PANE_ID HERDR_PANE_LIST_CMD HERDR_WORKSPACE_LIST_CMD HERDR_WORKSPACE_GET_CMD \
         HERDR_AGENT_GET_CMD HERDR_AGENT_START_CMD HERDR_AGENT_RENAME_CMD HERDR_AGENT_PROMPT_CMD \
-        HERDR_WORKSPACE_CREATE_CMD SCOPE ORCMAIL_SCOPE 2>/dev/null || true
+        HERDR_WORKSPACE_CREATE_CMD HERDR_PANE_SPLIT_CMD SCOPE ORCMAIL_SCOPE 2>/dev/null || true
 }
 
 test_23() { # --scope menulis ke state/inbox/<scope>/
@@ -953,6 +955,19 @@ test_37() { # scope boleh muncul setelah flag
     orcinit_cleanup
 }
 
+test_38() { # pane pemanggil sibuk -> agen dimulai di pane saudara
+    : > "$TEST_TMP/started"
+    orcinit_fixture_stateful
+    local out ret=0
+    out="$("$ORCMAIL" orcinit agent pi --name builder firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'builder-firesoc.*--pane tp:split' "$TEST_TMP/start.log" 2>/dev/null; then
+        report_tap 38 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 0
+    else
+        report_tap 38 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 1 "exit=$ret out=$out log=$(cat "$TEST_TMP/start.log" 2>/dev/null)"
+    fi
+    orcinit_cleanup
+}
+
 # Run all tests
 test_1
 test_2
@@ -991,6 +1006,7 @@ test_34
 test_35
 test_36
 test_37
+test_38
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
