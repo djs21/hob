@@ -149,6 +149,8 @@ orcinit orc pi                 # pane ini jadi Orc untuk project di cwd-nya
 orcinit agent codex            # pane ini jadi pekerja
 orcinit agent claude --name reviewer --brief
 orcinit agent pig              # shorthand wrapper pig-herdr (HERDR_AGENT=pi)
+# catatan: `--bin "pig-herdr -c"` akan MELANJUTKAN sesi pig yang sama, bukan
+# membuat agen baru; pakai `pig-herdr` polos untuk Orc/pekerja baru.
 orcinit orc --bin pig-herdr --manifest pi     # wrapper lain, eksplisit
 orcinit agent agy --name agyu -- --profile agyu   # argumen diteruskan ke agen
 orcinit agent codex --name agent1 --worktree feat-x  # agen di worktree, scope tetap proyek

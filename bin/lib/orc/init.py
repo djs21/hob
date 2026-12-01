@@ -40,6 +40,8 @@ Argumen:
   agent-kind       kind Herdr (pi, codex, claude, agy, ...); lihat `herdr agent --help`
   scope            slug project; default: nama folder project pane ini
   --bin <cmd>      jalankan perintah wrapper di pane (HERDR_AGENT=<manifest>)
+                   jangan pakai `pig -c`: itu melanjutkan sesi yang sama, bukan
+                   memulai agen baru untuk Orc
   --manifest <m>   manifest untuk --bin (default pi)
   --name <slug>    nama peran eksplisit (suffix -<scope> selalu ditempel)
   --worktree <b>   buat/buka worktree branch <b> dan jalankan agen di sana
@@ -87,6 +89,31 @@ def _take(args: list[str], name: str) -> tuple[str, list[str]]:
 def _agent_pane(client: Any, name: str) -> str:
     info = client.agent_get(name)
     return str((info or {}).get("pane_id") or "")
+
+
+def wait_and_name(client: Any, pane: str, desired: str, timeout: float = 20.0) -> bool:
+    """Give the pane its role name once Herdr can see an agent in it.
+
+    A wrapper (`--bin`) registers itself a moment after `pane run`, so renaming
+    right after the run is a race the old code lost: the pane was left as an
+    unnamed `pi` and `orcinit` reported "agent tidak muncul".
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _agent_pane(client, desired):
+            return True
+        info = client.agent_get(pane)
+        if info is not None:
+            try:
+                client.agent_rename(pane, desired)
+            except BridgeError:
+                pass
+            for _ in range(20):
+                if _agent_pane(client, desired):
+                    return True
+                time.sleep(0.25)
+        time.sleep(0.5)
+    return False
 
 
 def _brief_text(role: str, scope: str, agent: str, pane: str, project: str) -> str:
@@ -192,6 +219,7 @@ def main(argv: list[str]) -> int:
     workspace_id = ""
     target = self_pane
     fresh = ""
+    created_pane = ""
     if bind:
         workspace_id = scope_mod.pane_workspace(client, self_pane)
         if not workspace_id:
@@ -301,6 +329,7 @@ def main(argv: list[str]) -> int:
             sibling = client.pane_split(self_pane, project)
             if sibling:
                 start_target = sibling
+                created_pane = sibling
                 fresh = " (pane baru: pane pemanggil sedang menjalankan orcinit)"
         if binary:
             command = f"HERDR_AGENT={manifest or kind} {binary}"
@@ -320,22 +349,18 @@ def main(argv: list[str]) -> int:
                 return UNVERIFIED
         target = start_target
 
-    if binary and not _agent_pane(client, desired):
-        # A wrapper reports itself as `pi`; give it the role name explicitly.
-        if client.agent_get(target) is not None:
+    if not wait_and_name(client, target, desired):
+        # Do not leave a pane we created running an unnamed agent: close it and
+        # say which pane it was, so a retry is not confused by the rubble.
+        if created_pane:
             try:
-                client.agent_rename(target, desired)
+                client.pane_close(created_pane)
             except BridgeError:
                 pass
-
-    if not _agent_pane(client, desired):
-        # The agent may still be warming up; give it a moment, then fail loudly.
-        for _ in range(10):
-            time.sleep(0.5)
-            if _agent_pane(client, desired):
-                break
-    if not _agent_pane(client, desired):
-        print(f"orcinit: agen '{desired}' tidak muncul setelah inisiasi", file=sys.stderr)
+        print(f"orcinit: agen '{desired}' tidak muncul setelah inisiasi "
+              f"(pane {target}{', pane ditutup' if created_pane else ''}); "
+              "periksa pane itu atau jalankan dengan --kind alih-alih --bin",
+              file=sys.stderr)
         return UNVERIFIED
 
     os.makedirs(os.path.dirname(brief_path), exist_ok=True)

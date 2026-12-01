@@ -291,6 +291,10 @@ class Herdr:
             return True
         return self._available() and os.path.exists(self.socket_path)
 
+    def pane_close(self, pane: str) -> dict[str, Any] | None:
+        raw = self._exec("HERDR_PANE_CLOSE_CMD", ["pane", "close", pane], [pane])
+        return _parse_json(raw)
+
     def pane_split(self, pane: str, cwd: str) -> str:
         args = ["--pane", pane, "--direction", "right", "--cwd", cwd, "--no-focus"]
         raw = self._exec("HERDR_PANE_SPLIT_CMD", ["pane", "split", *args],

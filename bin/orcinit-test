@@ -30,7 +30,7 @@ ORCINIT="$REPO_DIR/bin/orcinit"
 TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=12
+TOTAL_TESTS=14
 PASSED=0
 FAILED=0
 
@@ -60,6 +60,7 @@ fixture() { # $1 = agent_get body; default: nothing started yet
     export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TMP/prompt.log; echo '{\"result\":{}}'"
     export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
     export HERDR_PANE_RUN_CMD="echo \"run \$1 \$2\" >> $TMP/run.log; echo '{\"result\":{}}'"
+    export HERDR_PANE_CLOSE_CMD="echo \"close \$1\" >> $TMP/close.log; echo '{\"result\":{}}'"
     export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
     export HERDR_WORKTREE_LIST_CMD="echo '{\"result\":{\"worktrees\":[]}}'"
     export HERDR_WORKTREE_OPEN_CMD="echo '{\"error\":\"not_found\"}'"
@@ -77,7 +78,7 @@ cleanup() {
     unset ORCMAIL_STATE_DIR HERDR_PANE_ID HERDR_PANE_LIST_CMD HERDR_WORKSPACE_LIST_CMD \
         HERDR_WORKSPACE_GET_CMD HERDR_AGENT_GET_CMD HERDR_AGENT_START_CMD \
         HERDR_AGENT_RENAME_CMD HERDR_AGENT_PROMPT_CMD HERDR_PANE_SPLIT_CMD \
-        HERDR_PANE_RUN_CMD HERDR_WORKSPACE_CREATE_CMD HERDR_WORKTREE_LIST_CMD \
+        HERDR_PANE_RUN_CMD HERDR_PANE_CLOSE_CMD HERDR_WORKSPACE_CREATE_CMD HERDR_WORKTREE_LIST_CMD \
         HERDR_WORKTREE_OPEN_CMD \
         HERDR_WORKTREE_CREATE_CMD SCOPE ORCMAIL_SCOPE 2>/dev/null || true
 }
@@ -231,6 +232,34 @@ test_12() { # worktree inherits the project scope
     cleanup
 }
 
+test_13() { # --bin: agen baru terlihat beberapa saat setelah pane run, lalu di-rename
+    fixture
+    : >"$TMP/seen"
+    # agent_get fails for the first two calls after the run, then reports an agent
+    export HERDR_AGENT_GET_CMD="if grep -qx \"\$1\" $TMP/named 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"name\":\"\$1\",\"agent\":\"pi\"}}}'; elif [ \"\$1\" = \"tp:split\" ] && [ -f $TMP/run.log ]; then n=\$(wc -l < $TMP/seen); if [ \"\$n\" -lt 2 ]; then echo \"x\" >> $TMP/seen; echo '{\"error\":\"not_found\"}'; else echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; fi; else echo '{\"error\":\"not_found\"}'; fi"
+    export HERDR_AGENT_RENAME_CMD="echo \"\$1\" >> $TMP/named; echo \"rename \$0 \$@\" >> $TMP/rename.log; echo '{\"result\":{}}'"
+    local out ret=0
+    out="$("$ORCINIT" orc --bin pig-herdr 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'orc-firesoc' "$TMP/named" 2>/dev/null; then
+        report_tap 13 "orcinit --bin menunggu agen muncul lalu menamainya (bukan menyerah)" 0
+    else
+        report_tap 13 "orcinit --bin menunggu agen muncul lalu menamainya (bukan menyerah)" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_14() { # agen tidak pernah muncul -> exit 4 dan pane yang dibuat ditutup
+    fixture
+    local out ret=0
+    out="$("$ORCINIT" orc --bin pig-herdr 2>&1)" || ret=$?
+    if [ $ret -eq 4 ] && grep -q 'close tp:split' "$TMP/close.log" 2>/dev/null; then
+        report_tap 14 "orcinit --bin menutup pane yang dibuat bila agen tak pernah muncul" 0
+    else
+        report_tap 14 "orcinit --bin menutup pane yang dibuat bila agen tak pernah muncul" 1 "exit=$ret out=$out close=$(cat "$TMP/close.log" 2>/dev/null)"
+    fi
+    cleanup
+}
+
 test_1
 test_2
 test_3
@@ -243,6 +272,8 @@ test_9
 test_10
 test_11
 test_12
+test_13
+test_14
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
