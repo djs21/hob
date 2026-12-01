@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Unit tests for bin/lib/orc (no live herdr, no TAP harness).
+
+Run directly or through `make test`:
+
+    python3 test/lib-orc-test            # unittest output
+    python3 test/lib-orc-test -q         # quiet
+
+Every test either uses an explicit HERDR_*_CMD override or a fake UNIX socket,
+so a missing herdr server never makes this suite fail for the wrong reason.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin" / "lib"))
+
+from orc import herdr  # noqa: E402
+from orc.errors import HerdrError, HerdrUnavailable  # noqa: E402
+
+
+class FakeSocket:
+    """A one-shot UNIX socket that records the request and replies once."""
+
+    def __init__(self, reply: dict) -> None:
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "herdr.sock")
+        self.reply = reply
+        self.received: list[dict] = []
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(self.path)
+        self.server.listen(1)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        conn, _ = self.server.accept()
+        with conn:
+            buf = b""
+            while b"\n" not in buf:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            self.received.append(json.loads(buf.decode().strip()))
+            conn.sendall((json.dumps(self.reply) + "\n").encode())
+
+    def close(self) -> None:
+        self.thread.join(timeout=2)
+        self.server.close()
+        os.unlink(self.path)
+        os.rmdir(self.dir)
+
+
+class EnvTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved = dict(os.environ)
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._saved)
+
+    # -- resolution ------------------------------------------------------
+
+    def test_bin_from_explicit_env(self) -> None:
+        target = tempfile.NamedTemporaryFile(delete=False)
+        target.close()
+        os.environ["HERDR_BIN_PATH"] = target.name
+        self.assertEqual(herdr.resolve_bin(), target.name)
+        os.unlink(target.name)
+
+    def test_bin_missing_when_explicit_path_absent(self) -> None:
+        os.environ["HERDR_BIN_PATH"] = "/nonexistent/herdr"
+        self.assertIsNone(herdr.resolve_bin())
+
+    def test_socket_precedence(self) -> None:
+        os.environ["HERDR_SOCKET_PATH"] = "/tmp/explicit.sock"
+        self.assertEqual(herdr.resolve_socket(), "/tmp/explicit.sock")
+        del os.environ["HERDR_SOCKET_PATH"]
+        os.environ["XDG_CONFIG_HOME"] = "/tmp/xdg"
+        self.assertEqual(herdr.resolve_socket(), "/tmp/xdg/herdr/herdr.sock")
+        del os.environ["XDG_CONFIG_HOME"]
+        os.environ["HOME"] = "/tmp/fakehome"
+        self.assertEqual(herdr.resolve_socket(), "/tmp/fakehome/.config/herdr/herdr.sock")
+
+    def test_no_machine_path_in_module(self) -> None:
+        raw = Path(herdr.__file__).read_text()
+        self.assertNotIn("/home/djs", raw)
+
+
+class OverrideTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved = dict(os.environ)
+        for key in list(os.environ):
+            if key.startswith("HERDR_") and key.endswith("_CMD"):
+                del os.environ[key]
+        os.environ["HERDR_BIN_PATH"] = "/bin/echo"
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._saved)
+
+    def test_pane_list_override(self) -> None:
+        os.environ["HERDR_PANE_LIST_CMD"] = (
+            "echo '{\"result\":{\"panes\":[{\"pane_id\":\"w1:p1\"}]}}'"
+        )
+        panes = herdr.Herdr().pane_list()
+        self.assertEqual(panes, [{"pane_id": "w1:p1"}])
+
+    def test_agent_get_puts_target_in_first_argument(self) -> None:
+        os.environ["HERDR_AGENT_GET_CMD"] = (
+            "if [ \"$1\" = w1:p1 ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"w1:p1\"}}}'; "
+            "else echo '{\"error\":\"not_found\"}'; fi"
+        )
+        client = herdr.Herdr()
+        self.assertEqual(client.agent_get("w1:p1"), {"pane_id": "w1:p1"})
+        self.assertIsNone(client.agent_get("w9:p9"))
+
+    def test_agent_start_uses_argv_zero_for_the_name(self) -> None:
+        os.environ["HERDR_AGENT_START_CMD"] = "echo \"{\\\"result\\\":{\\\"name\\\":\\\"$0\\\"}}\""
+        out = herdr.Herdr().agent_start("worker-x", "pi", "w1:p2")
+        self.assertEqual(out, {"result": {"name": "worker-x"}})
+
+    def test_prompt_failure_raises(self) -> None:
+        os.environ["HERDR_AGENT_PROMPT_CMD"] = "echo '{\"error\":\"agent_blocked\"}'"
+        with self.assertRaises(HerdrError):
+            herdr.Herdr().agent_prompt("w1:p1", "hi")
+
+    def test_status_override_is_returned_verbatim(self) -> None:
+        os.environ["HERDR_STATUS_CMD"] = "echo working"
+        self.assertEqual(herdr.Herdr().agent_status("w1:p1"), "working")
+
+    def test_missing_binary_is_reported(self) -> None:
+        os.environ["HERDR_BIN_PATH"] = "/nonexistent/herdr"
+        with self.assertRaises(HerdrUnavailable):
+            herdr.Herdr().pane_list()
+
+
+class SocketTest(EnvTest):
+    def test_call_round_trip(self) -> None:
+        fake = FakeSocket({"id": "x", "result": {"pong": True}})
+        try:
+            client = herdr.Herdr(binary="/bin/true", socket_path=fake.path)
+            self.assertEqual(client.call("ping", {"n": 1}), {"pong": True})
+            self.assertEqual(fake.received[0]["method"], "ping")
+            self.assertEqual(fake.received[0]["params"], {"n": 1})
+        finally:
+            fake.close()
+
+    def test_call_error_becomes_exception(self) -> None:
+        fake = FakeSocket({"id": "x", "error": {"code": "invalid_request"}})
+        try:
+            client = herdr.Herdr(binary="/bin/true", socket_path=fake.path)
+            with self.assertRaises(HerdrError):
+                client.call("bogus", {})
+        finally:
+            fake.close()
+
+    def test_unreachable_socket_is_a_bridge_error(self) -> None:
+        client = herdr.Herdr(binary="/bin/true", socket_path="/tmp/definitely-absent.sock")
+        with self.assertRaises(HerdrUnavailable):
+            client.call("ping", {})
+
+    def test_selftest_reports_missing_binary(self) -> None:
+        os.environ["HERDR_BIN_PATH"] = "/nonexistent/herdr"
+        self.assertEqual(herdr.Herdr(binary="/nonexistent/herdr",
+                                     socket_path="/tmp/none.sock").selftest(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
