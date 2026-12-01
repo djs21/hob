@@ -6,6 +6,24 @@
 
 set -uo pipefail
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<'USAGE'
+orcinit-test — TAP suite (offline).
+
+Usage: orcinit-test [-h|--help]
+
+Runs the orcinit TAP suite (12 checks) offline through HERDR_*_CMD fixtures.
+Prints TAP ("ok N - ..."); exit 0 when every check passes, 1 otherwise.
+Contoh:
+Contoh: bin/orcinit-test            # jalankan suite
+         bin/orcinit-test --help
+
+Documentation: README.md. Sibling suites: bin/orcmail-test, bin/orcinit-test,
+bin/orc-notice-test, test/herdr-watch-test, test/lib-orc-test.
+USAGE
+    exit 0
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HERE/.." && pwd)"
 ORCINIT="$REPO_DIR/bin/orcinit"

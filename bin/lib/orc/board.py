@@ -12,7 +12,7 @@ import os
 import time
 from typing import Any
 
-from . import state
+from . import state, target
 from .errors import BridgeError, PENDING, USAGE
 
 VALID_KEY = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
@@ -22,11 +22,15 @@ def _valid_key(key: str) -> bool:
     return bool(key) and set(key) <= VALID_KEY
 
 
-def find_active(root: str, scope: str, key: str) -> str | None:
-    for directory in state.board_dirs(root, "active", scope):
-        path = os.path.join(directory, f"{key}.json")
-        if os.path.isfile(path):
-            return path
+def find_active(root: str, scope: str, *keys: str) -> str | None:
+    """Look a board row up by any of the given keys (agent name, pane id)."""
+    for key in keys:
+        if not key:
+            continue
+        for directory in state.board_dirs(root, "active", scope):
+            path = os.path.join(directory, f"{key}.json")
+            if os.path.isfile(path):
+                return path
     return None
 
 
@@ -38,9 +42,20 @@ def _read(path: str) -> dict[str, Any]:
         return {}
 
 
-def board_set(root: str, scope: str, key: str, text: str, force: bool = False) -> int:
-    if not _valid_key(key):
+def board_set(root: str, scope: str, key: str, text: str, force: bool = False,
+              client: Any | None = None) -> int:
+    if not key:
+        raise BridgeError("orcmail board set: pane/nama agen wajib diisi", USAGE)
+    pane_id = ""
+    canonical = key
+    if client is not None:
+        try:
+            pane_id, canonical = target.resolve(client, key)
+        except BridgeError:
+            canonical = key
+    if not _valid_key(canonical):
         raise BridgeError(f"orcmail board set: pane '{key}' tidak valid", USAGE)
+    key = canonical
     if not text:
         raise BridgeError('orcmail board set: teks order wajib diisi (--text "...")', USAGE)
     existing = find_active(root, scope, key)
@@ -61,6 +76,7 @@ def board_set(root: str, scope: str, key: str, text: str, force: bool = False) -
     now = time.time()
     payload = {
         "pane": key,
+        "pane_id": pane_id or key,
         "order": text,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
         "created_ts": int(now),
@@ -107,9 +123,11 @@ def board_ls(root: str, scope: str, client: Any | None = None) -> int:
     for path in files:
         data = _read(path)
         key = str(data.get("pane") or os.path.basename(path)[:-5])
+        pane_id = str(data.get("pane_id") or key)
         created = float(data.get("created_ts") or 0) or time.time()
         rows.append((created, key, state.relative_age(created),
-                     statuses.get(key) or "-", str(data.get("order") or "")))
+                     statuses.get(pane_id) or statuses.get(key) or "-",
+                     str(data.get("order") or "")))
     header = "%-12s %-8s %-12s %s"
     print(header % ("PANE", "AGE", "STATUS", "ORDER"))
     print(header % ("----", "---", "------", "-----"))
@@ -118,11 +136,17 @@ def board_ls(root: str, scope: str, client: Any | None = None) -> int:
     return 0
 
 
-def board_done(root: str, scope: str, key: str) -> int:
-    if not _valid_key(key):
+def board_done(root: str, scope: str, key: str, client: Any | None = None) -> int:
+    if not key:
         raise BridgeError(f"orcmail board done: target pane tidak valid atau tidak diisi: '{key}'",
                           USAGE)
-    active = find_active(root, scope, key)
+    active = find_active(root, scope, key,
+                         target.canonical_name(client, key) if client else "")
+    if active:
+        key = os.path.basename(active)[:-5]
+    if active is None and not _valid_key(key):
+        raise BridgeError(f"orcmail board done: target pane tidak valid atau tidak diisi: '{key}'",
+                          USAGE)
     if not active:
         raise BridgeError(f"orcmail board done: pane '{key}' tidak memiliki order aktif", PENDING)
     data = _read(active)
@@ -154,11 +178,17 @@ def latest_report(root: str, scope: str, key: str) -> str:
     return os.path.basename(name)
 
 
-def board_show(root: str, scope: str, key: str) -> int:
-    if not _valid_key(key):
+def board_show(root: str, scope: str, key: str, client: Any | None = None) -> int:
+    if not key:
         raise BridgeError(f"orcmail board show: target pane tidak valid atau tidak diisi: '{key}'",
                           USAGE)
-    active = find_active(root, scope, key)
+    active = find_active(root, scope, key,
+                         target.canonical_name(client, key) if client else "")
+    if active:
+        key = os.path.basename(active)[:-5]
+    if active is None and not _valid_key(key):
+        raise BridgeError(f"orcmail board show: target pane tidak valid atau tidak diisi: '{key}'",
+                          USAGE)
     if not active:
         raise BridgeError(f"orcmail board show: pane '{key}' tidak memiliki order aktif", PENDING)
     data = _read(active)
@@ -198,7 +228,8 @@ def idle(client: Any, root: str, scope: str) -> int:
     for pane in panes:
         key = str(pane.get("pane_id") or "")
         status = str(pane.get("agent_status") or "")
-        order_path = find_active(root, scope, key)
+        agent_name = str(pane.get("name") or "")
+        order_path = find_active(root, scope, agent_name, key)
         text = str(_read(order_path).get("order") or "") if order_path else ""
         rows.append((priority.get(status.lower(), 4), key, str(pane.get("agent") or ""),
                      status, text))

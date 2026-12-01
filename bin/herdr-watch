@@ -588,6 +588,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="herdr-watch",
         description="Subscribe to herdr agent state changes and wake the Orc on the ones that matter.",
+        epilog=(
+            "Examples:\n"
+            "  herdr-watch                          watch every agent pane, forever\n"
+            "  herdr-watch --print-only --seconds 30  observe only, bounded\n"
+            "  herdr-watch --notify blocked,done    choose which transitions wake the Orc\n"
+            "  herdr-watch --replay-file events.jsonl --print-only   offline test run\n"
+            "\n"
+            "Exit code: 0 clean stop (SIGTERM/SIGINT/--seconds), 2 bad usage,\n"
+            "           3 subscription refused, 4 the herdr socket is unreachable.\n"
+            "\n"
+            "Documentation: README-watch.md. Companion tools: bin/orc-notice, bin/orcmail."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--socket", default=os.environ.get("HERDR_SOCKET_PATH",
                                                        os.path.expanduser(DEFAULT_SOCKET)))

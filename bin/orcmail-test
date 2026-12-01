@@ -2,6 +2,25 @@
 # orcmail-test — TAP test suite for orcmail dynamic resolution, mailboxes, and delivery protocol
 set -euo pipefail
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<'USAGE'
+orcmail-test — TAP suite (offline).
+
+Usage: orcmail-test [-h|--help]
+
+Runs 33 checks over mailbox, order, board, doctor, migration, scope and
+agent-name addressing, with every herdr call injected through HERDR_*_CMD.
+Prints TAP ("ok N - ..."); exit 0 when every check passes, 1 otherwise.
+Contoh:
+Contoh: bin/orcmail-test            # jalankan suite
+         bin/orcmail-test --help
+
+Documentation: README.md. Sibling suites: bin/orcinit-test,
+bin/orc-notice-test, test/herdr-watch-test, test/lib-orc-test.
+USAGE
+    exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ORCMAIL="$REPO_DIR/bin/orcmail"
@@ -11,17 +30,29 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=29
+TOTAL_TESTS=33
 PASSED=0
 FAILED=0
 
 echo "1..$TOTAL_TESTS"
+
+# Fixtures are per test: leaking HERDR_*_CMD into the next case is how a green
+# suite starts lying about which behaviour it actually exercised.
+reset_fixtures() {
+    unset HERDR_STATUS_CMD HERDR_PANE_LIST_CMD HERDR_AGENT_GET_CMD \
+        HERDR_AGENT_PROMPT_CMD HERDR_SEND_ESC_CMD HERDR_SEND_KEYS_CMD \
+        HERDR_PANE_SPLIT_CMD HERDR_AGENT_START_CMD HERDR_AGENT_RENAME_CMD \
+        HERDR_WORKSPACE_LIST_CMD HERDR_WORKSPACE_GET_CMD HERDR_WORKSPACE_CREATE_CMD \
+        HERDR_WORKTREE_LIST_CMD HERDR_WORKTREE_CREATE_CMD HERDR_WORKTREE_OPEN_CMD \
+        HERDR_PANE_RUN_CMD HERDR_BIN_PATH HERDR_PANE_ID ORCMAIL_SCOPE 2>/dev/null || true
+}
 
 report_tap() {
     local num="$1"
     local desc="$2"
     local status="$3"
     local diag="${4:-}"
+    reset_fixtures
     if [ "$status" -eq 0 ]; then
         echo "ok $num - $desc"
         PASSED=$((PASSED + 1))
@@ -756,6 +787,65 @@ STUB
     fi
 }
 
+test_30() { # order menerima nama agen, pane id di-resolve
+    export HERDR_AGENT_GET_CMD='if [ "$1" = "worker-x" ]; then echo "{\"result\":{\"agent\":{\"pane_id\":\"test:p7\",\"name\":\"worker-x\",\"agent\":\"pi\"}}}"; else echo "{\"error\":\"not_found\"}"; fi'
+    export HERDR_PANE_LIST_CMD='echo "{\"result\":{\"panes\":[{\"pane_id\":\"test:p7\",\"name\":\"worker-x\",\"agent\":\"pi\",\"agent_status\":\"idle\"}]}}"'
+    export HERDR_STATUS_CMD="if [ \"\$1\" = \"test:p7\" ]; then if [ -f '$TEST_TMP/p7.polled' ]; then echo working; else : > '$TEST_TMP/p7.polled'; echo idle; fi; else echo idle; fi"
+    local out ret=0
+    out="$("$ORCMAIL" order worker-x --text "kerjakan lewat nama" 2>&1)" || ret=$?
+    local file
+    file="$(find "$ORCMAIL_STATE_DIR/outbox" -name '*test-p7*' | head -1)"
+    if [ $ret -eq 0 ] && [ -n "$file" ] && grep -q 'to_agent: worker-x' "$file"; then
+        report_tap 30 "order menerima nama agen dan menulis to_agent + pane hasil resolve" 0
+    else
+        report_tap 30 "order menerima nama agen dan menulis to_agent + pane hasil resolve" 1 "exit=$ret out=$out file=$file"
+    fi
+}
+
+test_31() { # board set via nama agen -> berkas <agent>.json berisi pane_id
+    export HERDR_AGENT_GET_CMD='if [ "$1" = "reviewer-x" ]; then echo "{\"result\":{\"agent\":{\"pane_id\":\"test:p8\",\"name\":\"reviewer-x\",\"agent\":\"pi\"}}}"; else echo "{\"error\":\"not_found\"}"; fi'
+    export HERDR_PANE_LIST_CMD='echo "{\"result\":{\"panes\":[{\"pane_id\":\"test:p8\",\"name\":\"reviewer-x\",\"agent_status\":\"idle\"}]}}"'
+    "$ORCMAIL" board set reviewer-x --text "tugas reviewer" >/dev/null 2>&1
+    local f="$ORCMAIL_STATE_DIR/board/active/reviewer-x.json"
+    if [ -f "$f" ] && grep -q '"pane_id": *"test:p8"' "$f"; then
+        report_tap 31 "board set via nama agen menulis <agent>.json dengan pane_id di dalamnya" 0
+    else
+        report_tap 31 "board set via nama agen menulis <agent>.json dengan pane_id di dalamnya" 1 "file=$f isi=$(cat "$f" 2>/dev/null)"
+    fi
+    "$ORCMAIL" board done reviewer-x >/dev/null 2>&1
+}
+
+test_32() { # deal menerima nama agen
+    export HERDR_AGENT_GET_CMD='if [ "$1" = "blocked-x" ]; then echo "{\"result\":{\"agent\":{\"pane_id\":\"test:p9\",\"name\":\"blocked-x\",\"agent\":\"pi\"}}}"; else echo "{\"error\":\"not_found\"}"; fi'
+    export HERDR_PANE_LIST_CMD='echo "{\"result\":{\"panes\":[{\"pane_id\":\"test:p9\",\"name\":\"blocked-x\",\"agent_status\":\"blocked\"}]}}"'
+    local sf="$TEST_TMP/deal_name_status"
+    echo blocked > "$sf"
+    export HERDR_STATUS_CMD="if [ \"\$1\" = \"test:p9\" ]; then if [ -f '$sf.next' ]; then echo idle; else : > '$sf.next'; echo blocked; fi; else echo blocked; fi"
+    export HERDR_SEND_KEYS_CMD='echo "$@" >> '"$TEST_TMP"'/deal_keys.log'
+    local out ret=0
+    out="$("$ORCMAIL" deal blocked-x 3 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q 'DEAL berhasil' && grep -q 'test:p9 3 enter' "$TEST_TMP/deal_keys.log" 2>/dev/null; then
+        report_tap 32 "deal menerima nama agen dan menekan tombol di pane hasil resolve" 0
+    else
+        report_tap 32 "deal menerima nama agen dan menekan tombol di pane hasil resolve" 1 "exit=$ret out=$out keys=$(cat "$TEST_TMP/deal_keys.log" 2>/dev/null)"
+    fi
+}
+
+test_33() { # migrasi board pane-keyed -> agent-keyed
+    rm -rf "$TEST_TMP/mig2"; mkdir -p "$TEST_TMP/mig2/board/active"
+    printf '{"pane":"wG:p2D","order":"lama","created_ts":1}\n' > "$TEST_TMP/mig2/board/active/wG:p2D.json"
+    export HERDR_AGENT_GET_CMD='if [ "$1" = "wG:p2D" ]; then echo "{\"result\":{\"agent\":{\"pane_id\":\"wG:p2D\",\"name\":\"agent2-fireSOC\",\"agent\":\"pi\"}}}"; else echo "{\"error\":\"not_found\"}"; fi'
+    export HERDR_PANE_LIST_CMD='echo "{\"result\":{\"panes\":[{\"pane_id\":\"wG:p2D\",\"name\":\"agent2-fireSOC\",\"workspace_id\":\"wG\",\"agent_status\":\"idle\"}]}}"'
+    export HERDR_WORKSPACE_GET_CMD='echo "{\"result\":{\"workspace\":{\"workspace_id\":\"wG\",\"label\":\"fireSOC\"}}}"'
+    ORCMAIL_STATE_DIR="$TEST_TMP/mig2" "$ORCMAIL" migrate-state --apply >/dev/null 2>&1
+    local new="$TEST_TMP/mig2/board/active/firesoc/agent2-fireSOC.json"
+    if [ -f "$new" ]; then
+        report_tap 33 "migrate-state me-rename board pane-keyed menjadi <agent>.json" 0
+    else
+        report_tap 33 "migrate-state me-rename board pane-keyed menjadi <agent>.json" 1 "$(find "$TEST_TMP/mig2" -type f | tr '\n' ' ')"
+    fi
+}
+
 # Run all tests
 test_1
 test_2
@@ -786,6 +876,10 @@ test_26
 test_27
 test_28
 test_29
+test_30
+test_31
+test_32
+test_33
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

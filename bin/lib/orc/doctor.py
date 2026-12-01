@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import mail, state
+from . import mail, state, target as target_mod
 from .errors import BridgeError, USAGE
 
 
@@ -99,12 +99,12 @@ def migrate(root: str, client: Any, apply: bool = False) -> int:
             if not os.path.isfile(source):
                 continue
             scope = _scope_for_message(client, source, kind)
-            target = os.path.join(flat, scope, name)
-            print(f"MOVE {source} -> {target}")
+            destination = os.path.join(flat, scope, name)
+            print(f"MOVE {source} -> {destination}")
             if apply:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                if not os.path.exists(target):
-                    os.replace(source, target)
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                if not os.path.exists(destination):
+                    os.replace(source, destination)
             moved += 1
 
     for kind in ("active", "archive"):
@@ -125,12 +125,15 @@ def migrate(root: str, client: Any, apply: bool = False) -> int:
                     break
             scope = _scope_of_pane(client, pane) if pane else "legacy"
             scope = scope or "legacy"
-            target = os.path.join(flat, scope, name)
-            print(f"MOVE {source} -> {target}")
+            canonical = target_mod.canonical_name(client, pane) if pane else stem
+            if canonical and canonical != stem:
+                name = f"{canonical}.json" if kind == "active" else f"{stem.split('-', 1)[0]}-{canonical}.json"
+            destination = os.path.join(flat, scope, name)
+            print(f"MOVE {source} -> {destination}")
             if apply:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                if not os.path.exists(target):
-                    os.replace(source, target)
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                if not os.path.exists(destination):
+                    os.replace(source, destination)
             moved += 1
 
     if moved == 0:

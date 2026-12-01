@@ -75,7 +75,7 @@ class Herdr:
     def _available(self) -> bool:
         return bool(self.binary) and os.path.exists(self.binary)
 
-    def _run(self, argv: list[str]) -> str:
+    def _run(self, argv: list[str], allow_error: bool = True) -> str:
         if not self._available():
             raise HerdrUnavailable("biner herdr tidak ditemukan di PATH")
         try:
@@ -83,9 +83,13 @@ class Herdr:
                                   timeout=self.timeout * 4, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise HerdrUnavailable(f"herdr gagal dijalankan: {exc}") from exc
-        if proc.returncode != 0 and not proc.stdout.strip():
-            raise HerdrError((proc.stderr or "").strip() or
-                             f"herdr {' '.join(argv[1:])} exit {proc.returncode}",
+        if proc.returncode != 0:
+            # Herdr writes its JSON errors to stderr, so a failed call is data a
+            # caller may inspect, not automatically an exception.
+            blob = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+            if allow_error and blob:
+                return blob
+            raise HerdrError(blob or f"herdr {' '.join(argv[1:])} exit {proc.returncode}",
                              code=1)
         return proc.stdout
 
@@ -94,7 +98,7 @@ class Herdr:
         return value or None
 
     def _exec(self, env_name: str, cli_args: list[str], override_args: list[str],
-              zero_is_first: bool = False) -> str:
+              zero_is_first: bool = False, allow_error: bool = True) -> str:
         """Run the CLI call, or its ``HERDR_*_CMD`` override.
 
         ``zero_is_first`` matches the bash convention ``bash -c "$CMD" "$@"``
@@ -105,10 +109,10 @@ class Herdr:
         if override:
             argv = ["bash", "-c", override]
             argv += override_args if zero_is_first else ["_", *override_args]
-            return self._run(argv)
+            return self._run(argv, allow_error=allow_error)
         if not self._available():
             raise HerdrUnavailable("biner herdr tidak ditemukan di PATH")
-        return self._run([self.binary, *cli_args])
+        return self._run([self.binary, *cli_args], allow_error=allow_error)
 
     def call(self, method: str, params: dict[str, Any],
              request_id: str | None = None) -> dict[str, Any]:
@@ -148,6 +152,8 @@ class Herdr:
         raw = self._exec("HERDR_PANE_LIST_CMD", ["pane", "list"], [])
         data = _parse_json(raw)
         if isinstance(data, dict):
+            if "error" in data:
+                return []
             return list(((data.get("result") or {}).get("panes") or []))
         return list(data or []) if isinstance(data, list) else []
 
@@ -175,13 +181,19 @@ class Herdr:
             args += ["--", *extra]
         raw = self._exec("HERDR_AGENT_START_CMD", ["agent", "start", *args],
                          args, zero_is_first=True)
-        return _parse_json(raw)
+        data = _parse_json(raw)
+        if isinstance(data, dict) and "error" in data:
+            raise HerdrError(f"agent start ditolak: {data['error']}")
+        return data
 
     def agent_rename(self, target: str, name: str) -> dict[str, Any] | None:
         args = [target, name]
         raw = self._exec("HERDR_AGENT_RENAME_CMD", ["agent", "rename", *args],
                          args, zero_is_first=True)
-        return _parse_json(raw)
+        data = _parse_json(raw)
+        if isinstance(data, dict) and "error" in data:
+            raise HerdrError(f"agent rename ditolak: {data['error']}")
+        return data
 
     def send_keys(self, target: str, *keys: str) -> dict[str, Any] | None:
         args = [target, *keys]
@@ -223,7 +235,7 @@ class Herdr:
     def workspace_list(self) -> list[dict[str, Any]]:
         raw = self._exec("HERDR_WORKSPACE_LIST_CMD", ["workspace", "list"], [])
         data = _parse_json(raw)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or "error" in data:
             return []
         return list(((data.get("result") or {}).get("workspaces") or []))
 
@@ -246,7 +258,7 @@ class Herdr:
                          ["worktree", "list", "--workspace", workspace_id],
                          [workspace_id])
         data = _parse_json(raw)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or "error" in data:
             return []
         return list(((data.get("result") or {}).get("worktrees") or []))
 
@@ -284,7 +296,7 @@ class Herdr:
         raw = self._exec("HERDR_PANE_SPLIT_CMD", ["pane", "split", *args],
                          [pane, cwd])
         data = _parse_json(raw)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or "error" in data:
             return ""
         return str(((data.get("result") or {}).get("pane") or {}).get("pane_id") or "")
 

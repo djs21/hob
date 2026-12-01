@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# help-test — every script answers --help with a usable page and exit 0.
+#
+# The contract this enforces: a human or an agent can discover what a script does
+# without reading its source. A script that swallows --help, exits non-zero, or
+# writes its help only to stderr fails here.
+
+set -uo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<'USAGE'
+help-test — TAP suite for --help across bin/* (offline).
+
+Usage: test/help-test [-h|--help]
+
+Checks each script prints usage, exit codes and an example, on stdout, exit 0.
+Exits 0 when all pass, 1 otherwise. Documentation: README.md.
+USAGE
+    exit 0
+fi
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPTS=(
+    bin/orcmail
+    bin/orcinit
+    bin/orc-notice
+    bin/orc-notice-test
+    bin/orcmail-test
+    bin/orcinit-test
+    bin/herdr-watch
+    bin/install.sh
+)
+
+echo "1..${#SCRIPTS[@]}"
+n=0
+fail=0
+for script in "${SCRIPTS[@]}"; do
+    n=$((n + 1))
+    path="$REPO_DIR/$script"
+    out="$("$path" --help 2>/tmp/help-test.err)"; ret=$?
+    err="$(cat /tmp/help-test.err 2>/dev/null)"
+    problems=""
+    [ $ret -eq 0 ] || problems="$problems exit=$ret;"
+    printf '%s' "$out" | grep -qiE 'usage|pemakaian' || problems="$problems tanpa-usage;"
+    printf '%s' "$out" | grep -qi 'exit' || problems="$problems tanpa-exit-code;"
+    printf '%s' "$out" | grep -qiE 'contoh|example|^  ' || problems="$problems tanpa-contoh;"
+    [ -z "$err" ] || problems="$problems menulis-stderr;"
+    if [ -z "$problems" ]; then
+        echo "ok $n - $script --help: usage, exit code, contoh, stdout, exit 0"
+    else
+        echo "not ok $n - $script --help: usage, exit code, contoh, stdout, exit 0"
+        echo "# $problems"
+        fail=$((fail + 1))
+    fi
+done
+
+echo "# tests ${#SCRIPTS[@]}"
+echo "# pass $((n - fail))"
+echo "# fail $fail"
+[ "$fail" -eq 0 ] || exit 1
+exit 0

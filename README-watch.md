@@ -127,5 +127,9 @@ project scope (slug of the workspace label) and passes `ORCMAIL_SCOPE` to
 of whichever pi pane happened to be the only one. When the scope cannot be
 resolved, resolution falls back to the global ladder described above.
 
+The watcher shares `bin/lib/orc` with the other tools: one client, one socket
+resolution, one exit-code contract. Its own `--help` lists the exit codes and a
+finished example for each mode.
+
 `HERDR_WATCH_WORKSPACE_LABELS` injects a `{"<workspace_id>": "<label>"}` map for
 tests; the suite uses it so replay runs stay offline.

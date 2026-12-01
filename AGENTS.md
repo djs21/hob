@@ -87,7 +87,13 @@ bin/orcmail idle
 # Inisiasi pane sebagai Orc/pekerja untuk satu project (scope = folder project)
 bin/orcinit orc pi
 bin/orcinit agent codex --name reviewer --brief
+bin/orcinit agent pig                          # wrapper pig-herdr (HERDR_AGENT=pi)
+bin/orcinit agent codex --name agent1 --worktree feat-x   # scope tetap proyek
 bin/orcinit orc pi firesoc --dry-run
+
+# Alamat berbasis nama agen (pane id tetap alias)
+bin/orcmail order agent1-firesoc --file order.md
+bin/orcmail board set agent1-firesoc --text "ORDER 1: ..."
 
 # Pilih kotak surat satu project (opsional; tanpa ini layout datar lama dipakai)
 bin/orcmail inbox --scope firesoc

@@ -32,6 +32,16 @@ usage() {
     cat <<EOF
 Usage: install.sh [OPTIONS]
 
+Contoh:
+  ./install.sh --dry-run        # cetak rencana, tidak mengubah sistem
+  make install                  # pasang symlink + unit systemd user
+  PREFIX=/opt/pig ./install.sh  # pasang ke prefix lain
+
+Exit code:
+  0 pemasangan (atau dry-run) berhasil
+  1 prasyarat tidak terpenuhi / gagal menulis symlink atau unit
+  2 opsi tidak dikenal (usage)
+
 Options:
   --dry-run   Print installation plan without modifying anything
   --force     Overwrite existing destination files/symlinks if they point elsewhere

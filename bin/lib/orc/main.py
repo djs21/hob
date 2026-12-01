@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import board, doctor as doctor_mod, herdr, mail, order as order_mod, scope as scope_mod, state
+from . import board, doctor as doctor_mod, herdr, mail, order as order_mod, scope as scope_mod, state, target as target_mod
 from .errors import BridgeError, USAGE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -134,8 +134,13 @@ def main(argv: list[str]) -> int:
                                    _body(rest, text, file_path),
                                    deliver_mode="never" if no_notify else (deliver or "auto"))
         if command == "deal":
-            return order_mod.deal(client, rest[0] if rest else "",
-                                  rest[1] if len(rest) > 1 else "")
+            pane = rest[0] if rest else ""
+            if pane:
+                try:
+                    pane, _ = target_mod.resolve(client, pane)
+                except BridgeError:
+                    pass
+            return order_mod.deal(client, pane, rest[1] if len(rest) > 1 else "")
         if command == "board":
             sub = rest[0] if rest else "ls"
             tail = rest[1:]
@@ -145,11 +150,11 @@ def main(argv: list[str]) -> int:
                 key = tail[0] if tail else ""
                 text, tail = _take(tail[1:], "--text")
                 force, _ = _flag(tail, "--force")
-                return board.board_set(root, scope, key, text, force)
+                return board.board_set(root, scope, key, text, force, client=client)
             if sub == "done":
-                return board.board_done(root, scope, tail[0] if tail else "")
+                return board.board_done(root, scope, tail[0] if tail else "", client=client)
             if sub == "show":
-                return board.board_show(root, scope, tail[0] if tail else "")
+                return board.board_show(root, scope, tail[0] if tail else "", client=client)
             raise BridgeError(f"orcmail board: subperintah tidak dikenal: {sub}", USAGE)
         if command == "inbox":
             return mail.inbox(root, scope)

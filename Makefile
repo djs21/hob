@@ -81,6 +81,12 @@ test:
 	@echo "=== Running bin/orcinit-test ==="
 	@bin/orcinit-test
 	@echo ""
+	@echo "=== Running bin/orc-notice-test ==="
+	@bin/orc-notice-test
+	@echo ""
+	@echo "=== Running test/help-test ==="
+	@test/help-test
+	@echo ""
 	@echo "=== Running test/lib-orc-test ==="
 	@PYTHONPATH=bin/lib python3 test/lib-orc-test
 

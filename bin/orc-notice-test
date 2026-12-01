@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# orc-notice-test — TAP tests for bin/orc-notice, offline via a stub herdr.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$HERE/.." && pwd)"
+NOTICE="$REPO_DIR/bin/orc-notice"
+TMP="$(mktemp -d /tmp/orc-notice-test.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<'USAGE'
+orcmail-notice-test — TAP suite for bin/orc-notice (offline, stub herdr).
+
+Usage: bin/orc-notice-test [-h|--help]
+
+Runs 6 checks: one-line format, exit 2 when no Orc, exit 2 on ambiguity,
+delivery verified (exit 0), delivery not observed (exit 4), and --help.
+Prints TAP ("ok N - ..."), exits 0 when all pass, 1 otherwise.
+Contoh:
+Contoh: bin/orc-notice-test         # jalankan suite
+         bin/orc-notice-test --help
+
+Documentation: README.md.
+USAGE
+    exit 0
+fi
+
+TOTAL=6
+PASSED=0
+FAILED=0
+ok() { echo "ok $1 - $2"; PASSED=$((PASSED+1)); }
+not_ok() { echo "not ok $1 - $2"; [ -n "${3:-}" ] && echo "# $3"; FAILED=$((FAILED+1)); }
+
+stub() { # $1 = fixture body appended
+    local path="$TMP/herdr"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'if [ "$1" = "agent" ] && [ "$2" = "get" ]; then'
+        echo '    case "$3" in'
+        cat "$1"
+        echo '        *) echo "{\"error\":\"not_found\"}"; exit 1 ;;'
+        echo '    esac'
+        echo 'fi'
+        echo 'if [ "$1" = "agent" ] && [ "$2" = "prompt" ]; then echo "{\"result\":{}}"; exit 0; fi'
+        echo 'if [ "$1" = "pane" ] && [ "$2" = "list" ]; then'
+        echo '    if [ -n "${PANE_FIXTURE_FILE:-}" ] && [ -f "$PANE_FIXTURE_FILE" ]; then cat "$PANE_FIXTURE_FILE"; else echo "{\"result\":{\"panes\":[]}}"; fi'
+        echo '    exit 0'
+        echo 'fi'
+        echo 'echo "{\"error\":\"unexpected\"}"; exit 1'
+    } > "$path"
+    chmod +x "$path"
+    echo "$path"
+}
+
+printf '1..%d\n' "$TOTAL"
+
+# 1. one-line format
+cat > "$TMP/f1" <<'FIX'
+        orc-*) echo '{"result":{"agent":{"pane_id":"wG:p1","agent":"pi"}}}'; exit 0 ;;
+FIX
+H="$(stub "$TMP/f1")"
+out="$(HERDR_BIN_PATH="$H" HERDR_PANE_ID=wG:p2D "$NOTICE" --scope firesoc --print done "halo dunia" 2>&1)"
+if echo "$out" | grep -q '^orc=orc-firesoc$' && echo "$out" | grep -qE '^msg=DONE from wG:p2D @ [0-9]{2}:[0-9]{2}:[0-9]{2} :: halo dunia$'; then
+    ok 1 "notice satu baris: prefix, pane, stempel waktu, isi"
+else
+    not_ok 1 "notice satu baris: prefix, pane, stempel waktu, isi" "out=$out"
+fi
+
+# 2. no Orc at all
+cat > "$TMP/f2" <<'FIX'
+        *) echo '{"error":"not_found"}'; exit 1 ;;
+FIX
+H2="$(stub "$TMP/f2")"
+out="$(HERDR_BIN_PATH="$H2" HERDR_PANE_ID=wG:p2D "$NOTICE" done "x" 2>&1)"; ret=$?
+if [ $ret -eq 2 ] && echo "$out" | grep -q 'no pi agent pane'; then
+    ok 2 "exit 2 saat tidak ada pane pi untuk dijadikan Orc"
+else
+    not_ok 2 "exit 2 saat tidak ada pane pi untuk dijadikan Orc" "exit=$ret out=$out"
+fi
+
+# 3. ambiguous
+cat > "$TMP/f3" <<'FIX'
+        *) echo '{"error":"not_found"}'; exit 1 ;;
+FIX
+H3="$(stub "$TMP/f3")"
+printf '{"result":{"panes":[{"pane_id":"wA:p1","agent":"pi"},{"pane_id":"wB:p2","agent":"pi"}]}}\n' > "$TMP/panes3"
+out="$(PANE_FIXTURE_FILE="$TMP/panes3" HERDR_BIN_PATH="$H3" HERDR_PANE_ID=wG:p2D "$NOTICE" done "x" 2>&1)"; ret=$?
+if [ $ret -eq 2 ] && echo "$out" | grep -q 'ambiguous' && echo "$out" | grep -q 'wA:p1'; then
+    ok 3 "exit 2 dan mencetak kandidat saat Orc ambigu"
+else
+    not_ok 3 "exit 2 dan mencetak kandidat saat Orc ambigu" "exit=$ret out=$out"
+fi
+
+# 4. delivered and verified
+cat > "$TMP/f4" <<'FIX'
+        orc) echo '{"result":{"agent":{"pane_id":"wG:p1","agent":"pi"}}}'; exit 0 ;;
+FIX
+H4="$(stub "$TMP/f4")"
+HERDR_STATUS_CMD='echo working' HERDR_BIN_PATH="$H4" HERDR_PANE_ID=wG:p2D "$NOTICE" done "x" >/dev/null 2>&1; ret=$?
+if [ $ret -eq 0 ]; then
+    ok 4 "exit 0 saat pane Orc terbukti berubah status"
+else
+    not_ok 4 "exit 0 saat pane Orc terbukti berubah status" "exit=$ret"
+fi
+
+# 5. delivery not observed
+HERDR_STATUS_CMD='echo idle' ORC_NOTICE_SETTLE_TIMEOUT=1 HERDR_BIN_PATH="$H4" HERDR_PANE_ID=wG:p2D \
+    "$NOTICE" done "x" >/dev/null 2>&1; ret=$?
+if [ $ret -eq 4 ]; then
+    ok 5 "exit 4 saat pane Orc tidak berubah status dalam batas waktu"
+else
+    not_ok 5 "exit 4 saat pane Orc tidak berubah status dalam batas waktu" "exit=$ret"
+fi
+
+# 6. --help
+out="$("$NOTICE" --help 2>&1)"; ret=$?
+if [ $ret -eq 0 ] && echo "$out" | grep -q 'Pemakaian' && echo "$out" | grep -qi 'exit'; then
+    ok 6 "--help mencetak pemakaian dan exit code, exit 0"
+else
+    not_ok 6 "--help mencetak pemakaian dan exit code, exit 0" "exit=$ret"
+fi
+
+echo "# tests $TOTAL"
+echo "# pass $PASSED"
+echo "# fail $FAILED"
+[ "$FAILED" -eq 0 ] || exit 1
+exit 0

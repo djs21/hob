@@ -186,6 +186,23 @@ state/archive/<scope>/*.md        state/brief/<scope>/*.md
 Isi `state/` tetap di-ignore; yang ter-commit hanya kerangkanya:
 `state/{inbox,outbox,archive,board,brief}/.gitkeep`.
 
+### Alamat berbasis nama agen
+
+`order`, `board set/show/done`, dan `deal` menerima **nama agen** (mis.
+`agent1-firesoc`) selain pane id. Nama agen adalah identitas stabil: pekerja yang
+restart di pane baru mempertahankan baris papannya. Berkas board disimpan sebagai
+`state/board/active/<scope>/<agent>.json` dengan `pane_id` di dalam JSON, dan
+`migrate-state` me-rename berkas lama yang masih berkunci pane id.
+
+Contoh:
+
+```bash
+orcmail order agent1-firesoc --file order.md     # resolve nama -> pane
+orcmail board set agent1-firesoc --text "ORDER 1: ..."
+orcmail board done agent1-firesoc
+orcmail deal agent1-firesoc 3                    # tombol ditekan di pane-nya
+```
+
 Pemakaian lama tetap jalan: tanpa `--scope`/`ORCMAIL_SCOPE` dan tanpa workspace
 yang bisa di-resolve, semua perintah memakai layout datar lama. Saat scope aktif,
 `inbox`/`read`/`ack` juga membaca berkas datar, jadi surat belum termigrasi tidak
@@ -284,6 +301,15 @@ bin/orcmail deal wG:p2K 3
 4. **Batasan Mutlak**: Hanya bekerja pada dialog izin interaktif yang sedang menunggu input tombol angka. Dilarang digunakan pada pane yang sedang aktif berjalan.
 
 ---
+
+### Layout kode
+
+Seluruh logika ada di `bin/lib/orc/` (Python): `herdr.py` (klien CLI + socket,
+satu-satunya tempat path biner/socket ditentukan), `scope.py`, `state.py`,
+`mail.py`, `order.py`, `board.py`, `doctor.py`, `init.py`, `notice.py`.
+`bin/orcmail`, `bin/orcinit`, `bin/orc-notice`, dan `bin/herdr-watch` adalah
+titik masuk tipis ke paket itu. Shell hanya dipakai `bin/install.sh` dan harness
+tes TAP.
 
 ## 5. Instalasi & Manajemen Siklus Hidup
 

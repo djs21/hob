@@ -12,13 +12,14 @@ import os
 import time
 from typing import Any, Callable
 
-from . import state
+from . import state, target as target_mod
 from .errors import BridgeError, PENDING, USAGE, UNVERIFIED
 
 ORDER_PROMPT = "ORDER {path} :: baca dan kerjakan, laporkan lewat orcmail report"
 
 
-def write_order(root: str, scope: str, target: str, body: str) -> str:
+def write_order(root: str, scope: str, target: str, body: str,
+                to_agent: str = "") -> str:
     stamp, iso = state.now_stamps()
     directory = state.kind_dir(root, "outbox", scope)
     os.makedirs(directory, exist_ok=True)
@@ -26,6 +27,8 @@ def write_order(root: str, scope: str, target: str, body: str) -> str:
     with open(path, "w", encoding="utf-8") as handle:
         handle.write("---\n")
         handle.write(f"to: {target}\n")
+        if to_agent:
+            handle.write(f"to_agent: {to_agent}\n")
         handle.write(f"ts: {iso}\n")
         handle.write("kind: order\n")
         handle.write(f"cwd: {os.getcwd()}\n")
@@ -83,11 +86,17 @@ def order(client: Any, root: str, scope: str, target: str, body: str,
           deliver_mode: str = "auto", sleep: Callable[[float], None] = time.sleep) -> int:
     if not target:
         raise BridgeError("orcmail order: target pane wajib diisi", USAGE)
-    path = write_order(root, scope, target, body)
+    pane, canonical = target, ""
+    if client is not None:
+        try:
+            pane, canonical = target_mod.resolve(client, target)
+        except BridgeError:
+            pane, canonical = target, ""
+    path = write_order(root, scope, pane, body, to_agent="" if canonical == pane else canonical)
     if deliver_mode == "never":
         print(path)
         return 0
-    return deliver(client, target, path, sleep=sleep)
+    return deliver(client, pane, path, sleep=sleep)
 
 
 def deal(client: Any, target: str, choice: str,
