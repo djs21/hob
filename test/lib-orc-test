@@ -77,9 +77,10 @@ class EnvTest(unittest.TestCase):
         self.assertEqual(herdr.resolve_bin(), target.name)
         os.unlink(target.name)
 
-    def test_bin_missing_when_explicit_path_absent(self) -> None:
+    def test_explicit_missing_bin_is_kept_for_diagnostics(self) -> None:
         os.environ["HERDR_BIN_PATH"] = "/nonexistent/herdr"
-        self.assertIsNone(herdr.resolve_bin())
+        self.assertEqual(herdr.resolve_bin(), "/nonexistent/herdr")
+        self.assertFalse(herdr.Herdr(binary="/nonexistent/herdr")._available())
 
     def test_socket_precedence(self) -> None:
         os.environ["HERDR_SOCKET_PATH"] = "/tmp/explicit.sock"

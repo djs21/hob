@@ -139,12 +139,20 @@ Sebelumnya, menyiapkan satu pane menjadi Orc atau pekerja menuntut empat langkah
 manual (start agen, beri nama, tahu workspace-nya, ingat direktori kotak surat).
 `orcinit` menggantinya dengan satu perintah:
 
+`orcinit` adalah perintah mandiri (`bin/orcinit`), bukan subperintah `orcmail`.
+Kode bersama tinggal di `bin/lib/orc/` dan dipakai juga oleh `bin/orcmail`,
+`bin/orc-notice`, dan `bin/herdr-watch` (semuanya Python).
+
 ```bash
 # dari dalam pane Herdr mana pun
-orcmail orcinit orc pi                 # pane ini jadi Orc untuk project di cwd-nya
-orcmail orcinit agent codex            # pane ini jadi pekerja
-orcmail orcinit agent claude --name reviewer --brief
-orcmail orcinit orc pi --dry-run       # cetak rencana, tidak mengubah apa pun
+orcinit orc pi                 # pane ini jadi Orc untuk project di cwd-nya
+orcinit agent codex            # pane ini jadi pekerja
+orcinit agent claude --name reviewer --brief
+orcinit agent pig              # shorthand wrapper pig-herdr (HERDR_AGENT=pi)
+orcinit orc --bin pig-herdr --manifest pi     # wrapper lain, eksplisit
+orcinit agent agy --name agyu -- --profile agyu   # argumen diteruskan ke agen
+orcinit agent codex --name agent1 --worktree feat-x  # agen di worktree, scope tetap proyek
+orcinit orc pi --dry-run       # cetak rencana, tidak mengubah apa pun
 ```
 
 Scope adalah **slug nama folder project** (mis. `firesoc`), bukan ID workspace:

@@ -11,7 +11,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=38
+TOTAL_TESTS=29
 PASSED=0
 FAILED=0
 
@@ -371,80 +371,34 @@ test_17() {
 # ------------------------------------------------------------------------------
 # Test 18: helper status pane membaca idle, working, blocked & pane tanpa order (HERDR_STATUS_CMD)
 # ------------------------------------------------------------------------------
-test_18() {
+test_18() { # pembaca status pane: tiga status + pane tanpa agen (via API pane)
     local fixture_file="$TEST_TMP/panes_fixture.json"
-    cat << 'EOF' > "$fixture_file"
-{
-  "id": "cli:pane:list",
-  "result": {
-    "panes": [
-      {
-        "pane_id": "test:p1",
-        "label": "orc",
-        "agent": "pi",
-        "agent_status": "idle"
-      },
-      {
-        "pane_id": "test:p2",
-        "label": "w1",
-        "agent": "agy",
-        "agent_status": "working"
-      },
-      {
-        "pane_id": "test:p3",
-        "agent": "agy",
-        "agent_status": "blocked"
-      },
-      {
-        "pane_id": "test:p4"
-      }
-    ]
-  },
-  "type": "pane_list"
-}
-EOF
-
-    # Source orcmail to access call_herdr_pane_statuses helper directly
-    source "$ORCMAIL"
-
-    export HERDR_STATUS_CMD="cat '$fixture_file'"
-    local out
-    out="$(call_herdr_pane_statuses)"
-
-    local has_idle=0
-    local has_working=0
-    local has_blocked=0
-    local has_no_order_pane=0
-
-    while IFS= read -r line; do
-        [ -z "$line" ] && continue
-        local pid lbl agt st
-        pid="$(echo "$line" | cut -f1)"
-        lbl="$(echo "$line" | cut -f2)"
-        agt="$(echo "$line" | cut -f3)"
-        st="$(echo "$line" | cut -f4)"
-
-        if [ "$pid" = "test:p1" ] && [ "$st" = "idle" ]; then
-            has_idle=1
-        fi
-        if [ "$pid" = "test:p2" ] && [ "$st" = "working" ]; then
-            has_working=1
-        fi
-        if [ "$pid" = "test:p3" ] && [ "$st" = "blocked" ]; then
-            has_blocked=1
-        fi
-        if [ "$pid" = "test:p4" ]; then
-            has_no_order_pane=1
-        fi
-    done <<< "$out"
-
-    if [ $has_idle -eq 1 ] && [ $has_working -eq 1 ] && [ $has_blocked -eq 1 ] && [ $has_no_order_pane -eq 1 ]; then
-        report_tap 18 "helper status pane membaca tiga status dan pane tanpa order (HERDR_STATUS_CMD)" 0
+    cat << 'JSON' > "$fixture_file"
+{"result":{"panes":[
+  {"pane_id":"test:p1","label":"orc","agent":"pi","agent_status":"idle"},
+  {"pane_id":"test:p2","label":"w1","agent":"agy","agent_status":"working"},
+  {"pane_id":"test:p3","agent":"agy","agent_status":"blocked"},
+  {"pane_id":"test:p4"}
+]}}
+JSON
+    local out ret=0
+    out="$(HERDR_STATUS_CMD="cat '$fixture_file'" "$ORCMAIL" idle 2>&1)" || ret=$?
+    local ok=1 diag=""
+    [ $ret -eq 0 ] || { ok=0; diag="exit=$ret"; }
+    printf '%s
+' "$out" | awk '$1=="test:p1" && $3=="idle"{f=1} END{exit !f}' || { ok=0; diag="$diag p1-idle;"; }
+    printf '%s
+' "$out" | awk '$1=="test:p2" && $3=="working"{f=1} END{exit !f}' || { ok=0; diag="$diag p2-working;"; }
+    printf '%s
+' "$out" | awk '$1=="test:p3" && $3=="blocked"{f=1} END{exit !f}' || { ok=0; diag="$diag p3-blocked;"; }
+    printf '%s
+' "$out" | awk '$1=="test:p4"{f=1} END{exit !f}' || { ok=0; diag="$diag p4-tanpa-agen;"; }
+    if [ $ok -eq 1 ]; then
+        report_tap 18 "pembaca status pane menampilkan idle/working/blocked & pane tanpa agen" 0
     else
-        report_tap 18 "helper status pane membaca tiga status dan pane tanpa order (HERDR_STATUS_CMD)" 1 "Parsed statuses incomplete: idle=$has_idle working=$has_working blocked=$has_blocked no_order=$has_no_order_pane output: $out"
+        report_tap 18 "pembaca status pane menampilkan idle/working/blocked & pane tanpa agen" 1 "$diag out=$out"
     fi
 }
-
 # ------------------------------------------------------------------------------
 # Test 19: orcmail idle menampilkan semua pane, urutan status & order aktif (HERDR_STATUS_CMD)
 # ------------------------------------------------------------------------------
@@ -652,49 +606,32 @@ EOF
 # ------------------------------------------------------------------------------
 # Test 22: default socket mengikuti XDG_CONFIG_HOME dan fallback $HOME/.config
 # ------------------------------------------------------------------------------
-test_22() {
-    # 1. Source orcmail to call get_herdr_socket_path
-    source "$ORCMAIL"
-
+test_22() { # socket mengikuti XDG/HOME dan tidak ada path mesin di bin/
     local xdg_dir="$TEST_TMP/fake_xdg"
-    local sock_xdg
-    sock_xdg="$(env -u HERDR_SOCKET_PATH XDG_CONFIG_HOME="$xdg_dir" bash -c "source '$ORCMAIL'; get_herdr_socket_path")"
-
     local fake_home="$TEST_TMP/fake_home"
-    local sock_home
-    sock_home="$(env -u HERDR_SOCKET_PATH -u XDG_CONFIG_HOME HOME="$fake_home" bash -c "source '$ORCMAIL'; get_herdr_socket_path")"
+    local lib="$REPO_DIR/bin/lib"
 
-    # Also test herdr-watch DEFAULT_SOCKET
-    local hw_sock_xdg
+    local sock_xdg sock_home
+    sock_xdg="$(env -u HERDR_SOCKET_PATH XDG_CONFIG_HOME="$xdg_dir" PYTHONPATH="$lib" \
+        python3 -c 'from orc.herdr import resolve_socket; print(resolve_socket())')"
+    sock_home="$(env -u HERDR_SOCKET_PATH -u XDG_CONFIG_HOME HOME="$fake_home" PYTHONPATH="$lib" \
+        python3 -c 'from orc.herdr import resolve_socket; print(resolve_socket())')"
+
+    local hw_sock_xdg hw_sock_home
     hw_sock_xdg="$(env -u HERDR_SOCKET_PATH XDG_CONFIG_HOME="$xdg_dir" python3 -c "from importlib.machinery import SourceFileLoader; hw = SourceFileLoader('herdr_watch', '$REPO_DIR/bin/herdr-watch').load_module(); print(hw.DEFAULT_SOCKET)")"
-
-    local hw_sock_home
     hw_sock_home="$(env -u HERDR_SOCKET_PATH -u XDG_CONFIG_HOME HOME="$fake_home" python3 -c "from importlib.machinery import SourceFileLoader; hw = SourceFileLoader('herdr_watch', '$REPO_DIR/bin/herdr-watch').load_module(); print(hw.DEFAULT_SOCKET)")"
 
-    # Verify no machine-specific hardcoded username in bin/
     local target_str="/home"
     target_str="${target_str}/djs"
     local grep_djs
     grep_djs="$(grep -rn "$target_str" "$REPO_DIR/bin/" 2>/dev/null | grep -v "orcmail-test" || true)"
 
-    local ok=1
-    local diag=""
-
-    if [ "$sock_xdg" != "$xdg_dir/herdr/herdr.sock" ]; then
-        ok=0; diag="orcmail socket with XDG expected '$xdg_dir/herdr/herdr.sock', got '$sock_xdg'"
-    fi
-    if [ "$sock_home" != "$fake_home/.config/herdr/herdr.sock" ]; then
-        ok=0; diag="$diag; orcmail socket with HOME expected '$fake_home/.config/herdr/herdr.sock', got '$sock_home'"
-    fi
-    if [ "$hw_sock_xdg" != "$xdg_dir/herdr/herdr.sock" ]; then
-        ok=0; diag="$diag; herdr-watch socket with XDG expected '$xdg_dir/herdr/herdr.sock', got '$hw_sock_xdg'"
-    fi
-    if [ "$hw_sock_home" != "$fake_home/.config/herdr/herdr.sock" ]; then
-        ok=0; diag="$diag; herdr-watch socket with HOME expected '$fake_home/.config/herdr/herdr.sock', got '$hw_sock_home'"
-    fi
-    if [ -n "$grep_djs" ]; then
-        ok=0; diag="$diag; found machine path in bin/: $grep_djs"
-    fi
+    local ok=1 diag=""
+    [ "$sock_xdg" = "$xdg_dir/herdr/herdr.sock" ] || { ok=0; diag="$diag orcmail-XDG='$sock_xdg';"; }
+    [ "$sock_home" = "$fake_home/.config/herdr/herdr.sock" ] || { ok=0; diag="$diag orcmail-HOME='$sock_home';"; }
+    [ "$hw_sock_xdg" = "$xdg_dir/herdr/herdr.sock" ] || { ok=0; diag="$diag herdr-watch-XDG='$hw_sock_xdg';"; }
+    [ "$hw_sock_home" = "$fake_home/.config/herdr/herdr.sock" ] || { ok=0; diag="$diag herdr-watch-HOME='$hw_sock_home';"; }
+    [ -z "$grep_djs" ] || { ok=0; diag="$diag path mesin di bin/: $grep_djs"; }
 
     if [ $ok -eq 1 ]; then
         report_tap 22 "socket mengikuti XDG_CONFIG_HOME & fallback HOME/.config, tidak ada hardcoded path di bin/" 0
@@ -702,42 +639,9 @@ test_22() {
         report_tap 22 "socket mengikuti XDG_CONFIG_HOME & fallback HOME/.config, tidak ada hardcoded path di bin/" 1 "$diag"
     fi
 }
-
 # ------------------------------------------------------------------------------
-# Fixtures for scope / orcinit / migrate-state (tests 23-34)
+# Fixtures for scope / orcinit / migrate-state (tests 23-29)
 # ------------------------------------------------------------------------------
-orcinit_fixture() { # $1 = fake agent_get body, $2 = extra pane list JSON (optional)
-    export HERDR_PANE_ID="tp:root"
-    export HERDR_PANE_LIST_CMD="echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'"
-    export HERDR_WORKSPACE_LIST_CMD="echo '{\"result\":{\"workspaces\":[{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}]}}'"
-    export HERDR_WORKSPACE_GET_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}}}'"
-    export HERDR_AGENT_GET_CMD="$1"
-    export HERDR_AGENT_START_CMD="echo \"start \$0 \$@\" >> $TEST_TMP/start.log; echo '{\"result\":{}}'"
-    export HERDR_AGENT_RENAME_CMD="echo \"rename \$0 \$@\" >> $TEST_TMP/rename.log; echo '{\"result\":{}}'"
-    export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TEST_TMP/prompt.log; echo '{\"result\":{}}'"
-    export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
-    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
-}
-
-orcinit_fixture_stateful() { # agent_get knows the names agent_start has launched
-    export HERDR_PANE_ID="tp:root"
-    export HERDR_PANE_LIST_CMD="echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'"
-    export HERDR_WORKSPACE_LIST_CMD="echo '{\"result\":{\"workspaces\":[{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}]}}'"
-    export HERDR_WORKSPACE_GET_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}}}'"
-    export HERDR_AGENT_GET_CMD="if grep -qx \"\$1\" $TEST_TMP/started 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
-    export HERDR_AGENT_START_CMD="echo \"\$0\" >> $TEST_TMP/started; echo \"start \$0 \$@\" >> $TEST_TMP/start.log; echo '{\"result\":{}}'"
-    export HERDR_AGENT_RENAME_CMD="echo \"rename \$0 \$@\" >> $TEST_TMP/rename.log; echo '{\"result\":{}}'"
-    export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TEST_TMP/prompt.log; echo '{\"result\":{}}'"
-    export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
-    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
-}
-
-orcinit_cleanup() {
-    unset HERDR_PANE_ID HERDR_PANE_LIST_CMD HERDR_WORKSPACE_LIST_CMD HERDR_WORKSPACE_GET_CMD \
-        HERDR_AGENT_GET_CMD HERDR_AGENT_START_CMD HERDR_AGENT_RENAME_CMD HERDR_AGENT_PROMPT_CMD \
-        HERDR_WORKSPACE_CREATE_CMD HERDR_PANE_SPLIT_CMD SCOPE ORCMAIL_SCOPE 2>/dev/null || true
-}
-
 test_23() { # --scope menulis ke state/inbox/<scope>/
     local out ret=0
     out="$("$ORCMAIL" report "scope test" --text "isi" --no-notify --from tp:root --scope firesoc 2>&1)" || ret=$?
@@ -771,97 +675,7 @@ test_25() { # surat lama (datar) tetap terbaca saat scope aktif
     rm -f "$TEST_TMP/state/inbox/20260101_000000-tp-legacy-legacy-flat.md"
 }
 
-test_26() { # orcinit --dry-run: cetak rencana, tidak mengubah apa pun
-    orcinit_fixture "echo '{\"error\":\"not_found\"}'"
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc --dry-run 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && echo "$out" | grep -q 'PLAN scope=firesoc' \
-        && [ ! -f "$TEST_TMP/start.log" ]; then
-        report_tap 26 "orcinit --dry-run mencetak rencana tanpa memulai agen" 0
-    else
-        report_tap 26 "orcinit --dry-run mencetak rencana tanpa memulai agen" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_27() { # --bind menolak bila workspace pane bukan scope itu
-    orcinit_fixture "echo '{\"error\":\"not_found\"}'"
-    export HERDR_WORKSPACE_GET_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw1\",\"label\":\"lain\"}}}'"
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc --bind 2>&1)" || ret=$?
-    if [ $ret -eq 3 ] && echo "$out" | grep -q 'bukan scope'; then
-        report_tap 27 "orcinit --bind menolak pane di workspace lain (exit 3)" 0
-    else
-        report_tap 27 "orcinit --bind menolak pane di workspace lain (exit 3)" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_28() { # idempoten: pane sudah menjadi orc-<scope>
-    orcinit_fixture "if [ \"\$1\" = \"orc-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; else echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; fi"
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && echo "$out" | grep -q 'sudah menjadi orc-firesoc'; then
-        report_tap 28 "orcinit idempoten di pane yang sudah menjadi Orc" 0
-    else
-        report_tap 28 "orcinit idempoten di pane yang sudah menjadi Orc" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_29() { # Orc kedua ditolak
-    orcinit_fixture "if [ \"\$1\" = \"orc-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:other\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc 2>&1)" || ret=$?
-    if [ $ret -eq 3 ] && echo "$out" | grep -q 'tp:other'; then
-        report_tap 29 "orcinit menolak Orc kedua dan mencetak pemegangnya (exit 3)" 0
-    else
-        report_tap 29 "orcinit menolak Orc kedua dan mencetak pemegangnya (exit 3)" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_30() { # --takeover: Orc lama di-rename
-    orcinit_fixture "if [ \"\$1\" = \"orc-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:other\",\"agent\":\"pi\"}}}'; elif [ \"\$1\" = \"tp:root\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc --takeover 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && grep -q 'retired-orc-firesoc-' "$TEST_TMP/rename.log" 2>/dev/null \
-        && grep -q 'orc-firesoc' "$TEST_TMP/rename.log"; then
-        report_tap 30 "orcinit --takeover me-rename Orc lama ke retired-orc-<scope>-*" 0
-    else
-        report_tap 30 "orcinit --takeover me-rename Orc lama ke retired-orc-<scope>-*" 1 "exit=$ret out=$out log=$(cat "$TEST_TMP/rename.log" 2>/dev/null)"
-    fi
-    orcinit_cleanup
-}
-
-test_31() { # --name menempelkan suffix scope
-    : > "$TEST_TMP/started"
-    orcinit_fixture_stateful
-    local out ret=0
-    out="$("$ORCMAIL" orcinit agent codex firesoc --name reviewer 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TEST_TMP/start.log" 2>/dev/null; then
-        report_tap 31 "orcinit --name reviewer menghasilkan reviewer-<scope>" 0
-    else
-        report_tap 31 "orcinit --name reviewer menghasilkan reviewer-<scope>" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_32() { # brief ditulis; --brief mengirim satu baris pointer
-    : > "$TEST_TMP/started"
-    orcinit_fixture_stateful
-    local out ret=0
-    out="$("$ORCMAIL" orcinit orc pi firesoc --brief 2>&1)" || ret=$?
-    local brief="$TEST_TMP/state/brief/firesoc/brief-orc.md"
-    if [ $ret -eq 0 ] && [ -f "$brief" ] && grep -q 'BRIEF .*brief-orc.md :: baca dan ikuti$' "$TEST_TMP/prompt.log" 2>/dev/null; then
-        report_tap 32 "orcinit menulis brief dan --brief mengirim satu baris pointer" 0
-    else
-        report_tap 32 "orcinit menulis brief dan --brief mengirim satu baris pointer" 1 "exit=$ret out=$out prompt=$(cat "$TEST_TMP/prompt.log" 2>/dev/null)"
-    fi
-    orcinit_cleanup
-}
-
-test_33() { # migrate-state: dry-run tidak memindah, --apply memetakan pane -> scope
+test_26() { # migrate-state: dry-run tidak memindah, --apply memetakan pane -> scope
     rm -rf "$TEST_TMP/mig"; mkdir -p "$TEST_TMP/mig/inbox" "$TEST_TMP/mig/board/active"
     printf -- '---\nfrom_pane: wG:p2D\ncwd: /home/djs/project/fireSOC\nkind: report\nsubject: x\n---\nbody\n' \
         > "$TEST_TMP/mig/inbox/20260101_000000-wG-p2D-x.md"
@@ -877,13 +691,13 @@ test_33() { # migrate-state: dry-run tidak memindah, --apply memetakan pane -> s
     [ -f "$TEST_TMP/mig/inbox/legacy/20260101_000001-wQ-p9-y.md" ] || { ok=0; diag="$diag pane tak dikenal tidak jatuh ke legacy;"; }
     unset HERDR_PANE_LIST_CMD HERDR_WORKSPACE_GET_CMD
     if [ $ok -eq 1 ]; then
-        report_tap 33 "migrate-state: dry-run diam, --apply memetakan wG->firesoc & sisanya legacy" 0
+        report_tap 26 "migrate-state: dry-run diam, --apply memetakan wG->firesoc & sisanya legacy" 0
     else
-        report_tap 33 "migrate-state: dry-run diam, --apply memetakan wG->firesoc & sisanya legacy" 1 "$diag dry=$dry apply=$apply"
+        report_tap 26 "migrate-state: dry-run diam, --apply memetakan wG->firesoc & sisanya legacy" 1 "$diag dry=$dry apply=$apply"
     fi
 }
 
-test_34() { # invarian .gitignore: .gitkeep trackable, surat scope tidak
+test_27() { # invarian .gitignore: .gitkeep trackable, surat scope tidak
     local repo_dir="$REPO_DIR" ok=1 diag=""
     if ! git -C "$repo_dir" check-ignore -q state/inbox/.gitkeep; then :; else ok=0; diag="$diag .gitkeep ter-ignore;"; fi
     if git -C "$repo_dir" check-ignore -q state/inbox/firesoc/x.md; then :; else ok=0; diag="$diag surat scope ter-track;"; fi
@@ -892,13 +706,13 @@ test_34() { # invarian .gitignore: .gitkeep trackable, surat scope tidak
         [ -f "$repo_dir/state/$keep/.gitkeep" ] || { ok=0; diag="$diag state/$keep/.gitkeep hilang;"; }
     done
     if [ $ok -eq 1 ]; then
-        report_tap 34 "state/*/.gitkeep ter-track, isi state tetap ter-ignore" 0
+        report_tap 27 "state/*/.gitkeep ter-track, isi state tetap ter-ignore" 0
     else
-        report_tap 34 "state/*/.gitkeep ter-track, isi state tetap ter-ignore" 1 "$diag"
+        report_tap 27 "state/*/.gitkeep ter-track, isi state tetap ter-ignore" 1 "$diag"
     fi
 }
 
-test_35() { # orc-notice --scope memilih orc-<scope>
+test_28() { # orc-notice --scope memilih orc-<scope>
     cat >"$TEST_TMP/fakeherdr" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = "agent" ] && [ "$2" = "get" ]; then
@@ -915,13 +729,13 @@ STUB
     local out
     out="$(HERDR_BIN_PATH="$TEST_TMP/fakeherdr" HERDR_PANE_ID=tp:root "$REPO_DIR/bin/orc-notice" --print --scope firesoc done "halo" 2>&1)"
     if echo "$out" | grep -q '^orc=orc-firesoc$'; then
-        report_tap 35 "orc-notice --scope memilih orc-<scope>" 0
+        report_tap 28 "orc-notice --scope memilih orc-<scope>" 0
     else
-        report_tap 35 "orc-notice --scope memilih orc-<scope>" 1 "out=$out"
+        report_tap 28 "orc-notice --scope memilih orc-<scope>" 1 "out=$out"
     fi
 }
 
-test_36() { # scope aktif: Orc diresolusi sebagai orc-<scope>
+test_29() { # scope aktif: Orc diresolusi sebagai orc-<scope>
     cat >"$TEST_TMP/fakeherdr2" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = "agent" ] && [ "$2" = "get" ]; then
@@ -936,36 +750,10 @@ STUB
     local out
     out="$(HERDR_BIN_PATH="$TEST_TMP/fakeherdr2" HERDR_PANE_ID=tp:root "$ORCMAIL" orc --scope firesoc 2>&1)"
     if [ "$out" = "orc-firesoc" ]; then
-        report_tap 36 "orcmail orc --scope memilih orc-<scope>" 0
+        report_tap 29 "orcmail orc --scope memilih orc-<scope>" 0
     else
-        report_tap 36 "orcmail orc --scope memilih orc-<scope>" 1 "out=$out"
+        report_tap 29 "orcmail orc --scope memilih orc-<scope>" 1 "out=$out"
     fi
-}
-
-test_37() { # scope boleh muncul setelah flag
-    : > "$TEST_TMP/started"
-    orcinit_fixture_stateful
-    local out ret=0
-    out="$("$ORCMAIL" orcinit agent codex --name reviewer firesoc 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TEST_TMP/start.log" 2>/dev/null; then
-        report_tap 37 "orcinit menerima scope setelah flag (--name X <scope>)" 0
-    else
-        report_tap 37 "orcinit menerima scope setelah flag (--name X <scope>)" 1 "exit=$ret out=$out"
-    fi
-    orcinit_cleanup
-}
-
-test_38() { # pane pemanggil sibuk -> agen dimulai di pane saudara
-    : > "$TEST_TMP/started"
-    orcinit_fixture_stateful
-    local out ret=0
-    out="$("$ORCMAIL" orcinit agent pi --name builder firesoc 2>&1)" || ret=$?
-    if [ $ret -eq 0 ] && grep -q 'builder-firesoc.*--pane tp:split' "$TEST_TMP/start.log" 2>/dev/null; then
-        report_tap 38 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 0
-    else
-        report_tap 38 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 1 "exit=$ret out=$out log=$(cat "$TEST_TMP/start.log" 2>/dev/null)"
-    fi
-    orcinit_cleanup
 }
 
 # Run all tests
@@ -998,15 +786,6 @@ test_26
 test_27
 test_28
 test_29
-test_30
-test_31
-test_32
-test_33
-test_34
-test_35
-test_36
-test_37
-test_38
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

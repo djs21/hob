@@ -85,9 +85,9 @@ bin/orcmail board ls
 bin/orcmail idle
 
 # Inisiasi pane sebagai Orc/pekerja untuk satu project (scope = folder project)
-bin/orcmail orcinit orc pi
-bin/orcmail orcinit agent codex --name reviewer --brief
-bin/orcmail orcinit orc pi firesoc --dry-run
+bin/orcinit orc pi
+bin/orcinit agent codex --name reviewer --brief
+bin/orcinit orc pi firesoc --dry-run
 
 # Pilih kotak surat satu project (opsional; tanpa ini layout datar lama dipakai)
 bin/orcmail inbox --scope firesoc

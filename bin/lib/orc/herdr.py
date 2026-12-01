@@ -37,7 +37,9 @@ def resolve_bin() -> str | None:
     """Absolute path of the herdr binary, or None when it is not available."""
     explicit = os.environ.get("HERDR_BIN_PATH", "").strip()
     if explicit:
-        return explicit if os.path.exists(explicit) else None
+        # Return it even when absent: callers show the path and decide with
+        # _available(), which keeps "not found" diagnostics actionable.
+        return explicit
     return shutil.which("herdr")
 
 
@@ -192,6 +194,22 @@ class Herdr:
                          [target])
         return _parse_json(raw)
 
+    def pane_statuses(self) -> list[dict[str, Any]]:
+        """Pane list from the API, or from the HERDR_STATUS_CMD fixture (no args).
+
+        The bash implementation overloaded HERDR_STATUS_CMD: with an argument it
+        returns one pane's status text, without arguments it returns the pane
+        list JSON. The suites depend on both, so keep the same convention.
+        """
+        override = self._override("HERDR_STATUS_CMD")
+        if override:
+            raw = self._run(["bash", "-c", override])
+            data = _parse_json(raw)
+            if isinstance(data, dict):
+                return list(((data.get("result") or {}).get("panes") or []))
+            return list(data or []) if isinstance(data, list) else []
+        return self.pane_list()
+
     def agent_status(self, target: str) -> str:
         """Structured status from the API; screen text is never the source."""
         override = self._override("HERDR_STATUS_CMD")
@@ -231,6 +249,35 @@ class Herdr:
         if not isinstance(data, dict):
             return []
         return list(((data.get("result") or {}).get("worktrees") or []))
+
+    def worktree_create(self, branch: str, cwd: str, label: str = "") -> dict[str, Any] | None:
+        args = ["--branch", branch, "--cwd", cwd, "--no-focus"]
+        if label:
+            args += ["--label", label]
+        raw = self._exec("HERDR_WORKTREE_CREATE_CMD", ["worktree", "create", *args],
+                         args, zero_is_first=True)
+        return _parse_json(raw)
+
+    def worktree_open(self, branch: str, cwd: str) -> dict[str, Any] | None:
+        args = ["--branch", branch, "--cwd", cwd, "--no-focus"]
+        raw = self._exec("HERDR_WORKTREE_OPEN_CMD", ["worktree", "open", *args],
+                         args, zero_is_first=True)
+        return _parse_json(raw)
+
+    def pane_run(self, pane: str, command: str) -> dict[str, Any] | None:
+        raw = self._exec("HERDR_PANE_RUN_CMD", ["pane", "run", pane, command],
+                         [pane, command])
+        data = _parse_json(raw)
+        if isinstance(data, dict) and "error" in data:
+            raise HerdrError(f"pane run ditolak: {data['error']}")
+        return data
+
+    def available(self) -> bool:
+        """True when a call can reasonably succeed (override, or bin+socket)."""
+        if any(self._override(name) for name in
+               ("HERDR_PANE_LIST_CMD", "HERDR_STATUS_CMD")):
+            return True
+        return self._available() and os.path.exists(self.socket_path)
 
     def pane_split(self, pane: str, cwd: str) -> str:
         args = ["--pane", pane, "--direction", "right", "--cwd", cwd, "--no-focus"]

@@ -31,45 +31,67 @@ def slugify(text: str | None, limit: int = SLUG_LIMIT) -> str:
     return slug[:limit]
 
 
+def _panes(client: Any) -> list[dict[str, Any]]:
+    try:
+        return list(client.pane_list())
+    except Exception:  # noqa: BLE001 - scope resolution degrades, commands decide
+        return []
+
+
 def pane_workspace(client: Any, pane_id: str) -> str:
-    for pane in client.pane_list():
+    for pane in _panes(client):
         if pane.get("pane_id") == pane_id:
             return str(pane.get("workspace_id") or "")
     return ""
 
 
 def pane_cwd(client: Any, pane_id: str) -> str:
-    for pane in client.pane_list():
+    for pane in _panes(client):
         if pane.get("pane_id") == pane_id:
             return str(pane.get("foreground_cwd") or pane.get("cwd") or "")
     return ""
 
 
 def pane_agent_status(client: Any, pane_id: str) -> str:
-    for pane in client.pane_list():
+    for pane in _panes(client):
         if pane.get("pane_id") == pane_id:
             return str(pane.get("agent_status") or "")
     return ""
 
 
 def panes_in_workspace(client: Any, workspace_id: str) -> list[str]:
-    return [str(p.get("pane_id")) for p in client.pane_list()
+    return [str(p.get("pane_id")) for p in _panes(client)
             if p.get("workspace_id") == workspace_id]
 
 
 def workspace_label(client: Any, workspace_id: str) -> str:
-    workspace = client.workspace_get(workspace_id) or {}
+    try:
+        workspace = client.workspace_get(workspace_id) or {}
+    except Exception:  # noqa: BLE001
+        return ""
     return str(workspace.get("label") or "")
 
 
 def workspaces_with_label(client: Any, label: str) -> list[str]:
-    return [str(w.get("workspace_id")) for w in client.workspace_list()
+    try:
+        workspaces = client.workspace_list()
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(w.get("workspace_id")) for w in workspaces
             if str(w.get("label") or "") == label]
 
 
 def workspace_project_dir(client: Any, workspace_id: str) -> str:
-    """Checkout path of the workspace's worktree, or '' when it has none."""
-    for worktree in client.worktree_list(workspace_id):
+    """Checkout path of the workspace's worktree, or '' when it has none.
+
+    A missing worktree list is not an error: the scope still resolves, it just
+    cannot prove a basename collision.
+    """
+    try:
+        worktrees = client.worktree_list(workspace_id)
+    except Exception:  # noqa: BLE001 - scope resolution must not depend on it
+        return ""
+    for worktree in worktrees:
         if worktree.get("open_workspace_id") == workspace_id:
             return str(worktree.get("path") or "")
     return ""

@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# orcinit-test — TAP tests for bin/orcinit, with no live herdr required.
+#
+# Everything that would touch Herdr is injected through HERDR_*_CMD, the same
+# convention bin/orcmail-test uses, so the suite stays offline.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$HERE/.." && pwd)"
+ORCINIT="$REPO_DIR/bin/orcinit"
+TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+TOTAL_TESTS=12
+PASSED=0
+FAILED=0
+
+report_tap() {
+    local num="$1" desc="$2" status="$3" diag="${4:-}"
+    if [ "$status" -eq 0 ]; then
+        echo "ok $num - $desc"
+        PASSED=$((PASSED + 1))
+    else
+        echo "not ok $num - $desc"
+        [ -n "$diag" ] && echo "# $diag"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+echo "1..$TOTAL_TESTS"
+
+fixture() { # $1 = agent_get body; default: nothing started yet
+    export ORCMAIL_STATE_DIR="$TMP/state"
+    export HERDR_PANE_ID="tp:root"
+    export HERDR_PANE_LIST_CMD="echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'"
+    export HERDR_WORKSPACE_LIST_CMD="echo '{\"result\":{\"workspaces\":[{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}]}}'"
+    export HERDR_WORKSPACE_GET_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw1\",\"label\":\"firesoc\"}}}'"
+    export HERDR_AGENT_GET_CMD="${1:-echo '{\"error\":\"not_found\"}'}"
+    export HERDR_AGENT_START_CMD="echo \"start \$0 \$@\" >> $TMP/start.log; echo '{\"result\":{}}'"
+    export HERDR_AGENT_RENAME_CMD="echo \"rename \$0 \$@\" >> $TMP/rename.log; echo '{\"result\":{}}'"
+    export HERDR_AGENT_PROMPT_CMD="echo \"prompt \$1 \$2\" >> $TMP/prompt.log; echo '{\"result\":{}}'"
+    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:split\"}}}'"
+    export HERDR_PANE_RUN_CMD="echo \"run \$1 \$2\" >> $TMP/run.log; echo '{\"result\":{}}'"
+    export HERDR_WORKSPACE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw9\"},\"root_pane\":{\"pane_id\":\"tp:new\"}}}'"
+    export HERDR_WORKTREE_LIST_CMD="echo '{\"result\":{\"worktrees\":[]}}'"
+    export HERDR_WORKTREE_OPEN_CMD="echo '{\"error\":\"not_found\"}'"
+    export HERDR_WORKTREE_CREATE_CMD="echo \"create \$0 \$@\" >> $TMP/worktree.log; echo '{\"result\":{\"workspace\":{\"workspace_id\":\"twt\"},{\"root_pane\":{\"pane_id\":\"tp:wt\"}}}}'"
+}
+
+fixture_stateful() { # agent_get knows the names started via agent start/rename
+    : >"$TMP/started"
+    fixture "if grep -qx \"\$1\" $TMP/started 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    export HERDR_AGENT_START_CMD="echo \"\$0\" >> $TMP/started; echo \"start \$0 \$@\" >> $TMP/start.log; echo '{\"result\":{}}'"
+    export HERDR_AGENT_RENAME_CMD="echo \"\$1\" >> $TMP/started; echo \"rename \$0 \$@\" >> $TMP/rename.log; echo '{\"result\":{}}'"
+}
+
+cleanup() {
+    unset ORCMAIL_STATE_DIR HERDR_PANE_ID HERDR_PANE_LIST_CMD HERDR_WORKSPACE_LIST_CMD \
+        HERDR_WORKSPACE_GET_CMD HERDR_AGENT_GET_CMD HERDR_AGENT_START_CMD \
+        HERDR_AGENT_RENAME_CMD HERDR_AGENT_PROMPT_CMD HERDR_PANE_SPLIT_CMD \
+        HERDR_PANE_RUN_CMD HERDR_WORKSPACE_CREATE_CMD HERDR_WORKTREE_LIST_CMD \
+        HERDR_WORKTREE_OPEN_CMD \
+        HERDR_WORKTREE_CREATE_CMD SCOPE ORCMAIL_SCOPE 2>/dev/null || true
+}
+
+test_1() { # dry-run
+    fixture
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc --dry-run 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q 'PLAN scope=firesoc' && [ ! -f "$TMP/start.log" ]; then
+        report_tap 1 "orcinit --dry-run mencetak rencana tanpa memulai agen" 0
+    else
+        report_tap 1 "orcinit --dry-run mencetak rencana tanpa memulai agen" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_2() { # --bind mismatch
+    fixture
+    export HERDR_WORKSPACE_GET_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"tw1\",\"label\":\"lain\"}}}'"
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc --bind 2>&1)" || ret=$?
+    if [ $ret -eq 3 ] && echo "$out" | grep -q 'bukan scope'; then
+        report_tap 2 "orcinit --bind menolak pane di workspace lain (exit 3)" 0
+    else
+        report_tap 2 "orcinit --bind menolak pane di workspace lain (exit 3)" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_3() { # idempotent
+    fixture "echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'"
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q 'sudah menjadi orc-firesoc'; then
+        report_tap 3 "orcinit idempoten di pane yang sudah menjadi Orc" 0
+    else
+        report_tap 3 "orcinit idempoten di pane yang sudah menjadi Orc" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_4() { # second Orc refused
+    fixture "if [ \"\$1\" = \"orc-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:other\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 3 ] && echo "$out" | grep -q 'tp:other'; then
+        report_tap 4 "orcinit menolak Orc kedua dan mencetak pemegangnya (exit 3)" 0
+    else
+        report_tap 4 "orcinit menolak Orc kedua dan mencetak pemegangnya (exit 3)" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_5() { # takeover
+    fixture "if [ \"\$1\" = \"orc-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:other\",\"agent\":\"pi\"}}}'; elif [ \"\$1\" = \"tp:root\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc --takeover 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'retired-orc-firesoc-' "$TMP/rename.log" 2>/dev/null; then
+        report_tap 5 "orcinit --takeover me-rename Orc lama ke retired-orc-<scope>-*" 0
+    else
+        report_tap 5 "orcinit --takeover me-rename Orc lama ke retired-orc-<scope>-*" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_6() { # --name suffix
+    fixture_stateful
+    local out ret=0
+    out="$("$ORCINIT" agent codex firesoc --name reviewer 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TMP/start.log" 2>/dev/null; then
+        report_tap 6 "orcinit --name reviewer menghasilkan reviewer-<scope>" 0
+    else
+        report_tap 6 "orcinit --name reviewer menghasilkan reviewer-<scope>" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_7() { # brief file + one-line pointer
+    fixture_stateful
+    local out ret=0
+    out="$("$ORCINIT" orc pi firesoc --brief 2>&1)" || ret=$?
+    local brief="$TMP/state/brief/firesoc/brief-orc.md"
+    if [ $ret -eq 0 ] && [ -f "$brief" ] && grep -q 'BRIEF .*brief-orc.md :: baca dan ikuti$' "$TMP/prompt.log" 2>/dev/null; then
+        report_tap 7 "orcinit menulis brief dan --brief mengirim satu baris pointer" 0
+    else
+        report_tap 7 "orcinit menulis brief dan --brief mengirim satu baris pointer" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_8() { # scope after flags
+    fixture_stateful
+    local out ret=0
+    out="$("$ORCINIT" agent codex --name reviewer firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TMP/start.log" 2>/dev/null; then
+        report_tap 8 "orcinit menerima scope setelah flag (--name X <scope>)" 0
+    else
+        report_tap 8 "orcinit menerima scope setelah flag (--name X <scope>)" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_9() { # sibling pane when the caller is busy
+    fixture_stateful
+    local out ret=0
+    out="$("$ORCINIT" agent pi --name builder firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'builder-firesoc.*--pane tp:split' "$TMP/start.log" 2>/dev/null; then
+        report_tap 9 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 0
+    else
+        report_tap 9 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 1 "exit=$ret out=$out log=$(cat "$TMP/start.log" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_10() { # pig shorthand runs the wrapper with the pi manifest
+    fixture "if [ \"\$1\" = \"pig-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; elif [ -f $TMP/run.log ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    local out ret=0
+    out="$("$ORCINIT" agent pig firesoc --name pig 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'HERDR_AGENT=pi pig-herdr' "$TMP/run.log" 2>/dev/null; then
+        report_tap 10 "orcinit pig menjalankan wrapper dengan HERDR_AGENT=pi" 0
+    else
+        report_tap 10 "orcinit pig menjalankan wrapper dengan HERDR_AGENT=pi" 1 "exit=$ret out=$out run=$(cat "$TMP/run.log" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_11() { # unknown kind points at --bin
+    fixture
+    local out ret=0
+    out="$("$ORCINIT" orc pig-herdr firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 2 ] && echo "$out" | grep -q -- '--bin'; then
+        report_tap 11 "kind tak dikenal menyarankan --bin (exit 2)" 0
+    else
+        report_tap 11 "kind tak dikenal menyarankan --bin (exit 2)" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_12() { # worktree inherits the project scope
+    fixture_stateful
+    export HERDR_AGENT_GET_CMD="if grep -qx \"\$1\" $TMP/started 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:wt\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    export HERDR_WORKTREE_CREATE_CMD="echo '{\"result\":{\"workspace\":{\"workspace_id\":\"twt\"},\"root_pane\":{\"pane_id\":\"tp:wt\"}}}'"
+    local out ret=0
+    out="$("$ORCINIT" agent pi --name feature-a --worktree feat-a firesoc 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q 'brief     : .*/state/brief/firesoc/brief-agent.md' \
+        && grep -q 'feature-a-firesoc.*--pane tp:wt' "$TMP/start.log" 2>/dev/null; then
+        report_tap 12 "orcinit --worktree memakai root pane worktree dan scope tetap proyek" 0
+    else
+        report_tap 12 "orcinit --worktree memakai root pane worktree dan scope tetap proyek" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_1
+test_2
+test_3
+test_4
+test_5
+test_6
+test_7
+test_8
+test_9
+test_10
+test_11
+test_12
+
+echo "# tests $TOTAL_TESTS"
+echo "# pass $PASSED"
+echo "# fail $FAILED"
+[ "$FAILED" -eq 0 ] || exit 1
+exit 0
