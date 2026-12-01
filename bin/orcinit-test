@@ -30,7 +30,7 @@ ORCINIT="$REPO_DIR/bin/orcinit"
 TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=14
+TOTAL_TESTS=16
 PASSED=0
 FAILED=0
 
@@ -49,6 +49,8 @@ report_tap() {
 echo "1..$TOTAL_TESTS"
 
 fixture() { # $1 = agent_get body; default: nothing started yet
+    rm -f "$TMP"/start.log "$TMP"/rename.log "$TMP"/prompt.log "$TMP"/run.log \
+        "$TMP"/close.log "$TMP"/named "$TMP"/seen "$TMP"/worktree.log "$TMP"/started
     export ORCMAIL_STATE_DIR="$TMP/state"
     export HERDR_PANE_ID="tp:root"
     export HERDR_PANE_LIST_CMD="echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'"
@@ -147,7 +149,7 @@ test_5() { # takeover
 test_6() { # --name suffix
     fixture_stateful
     local out ret=0
-    out="$("$ORCINIT" agent codex firesoc --name reviewer 2>&1)" || ret=$?
+    out="$("$ORCINIT" agent codex firesoc --name reviewer --split 2>&1)" || ret=$?
     if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TMP/start.log" 2>/dev/null; then
         report_tap 6 "orcinit --name reviewer menghasilkan reviewer-<scope>" 0
     else
@@ -159,7 +161,7 @@ test_6() { # --name suffix
 test_7() { # brief file + one-line pointer
     fixture_stateful
     local out ret=0
-    out="$("$ORCINIT" orc pi firesoc --brief 2>&1)" || ret=$?
+    out="$("$ORCINIT" orc pi firesoc --brief --split 2>&1)" || ret=$?
     local brief="$TMP/state/brief/firesoc/brief-orc.md"
     if [ $ret -eq 0 ] && [ -f "$brief" ] && grep -q 'BRIEF .*brief-orc.md :: baca dan ikuti$' "$TMP/prompt.log" 2>/dev/null; then
         report_tap 7 "orcinit menulis brief dan --brief mengirim satu baris pointer" 0
@@ -172,7 +174,7 @@ test_7() { # brief file + one-line pointer
 test_8() { # scope after flags
     fixture_stateful
     local out ret=0
-    out="$("$ORCINIT" agent codex --name reviewer firesoc 2>&1)" || ret=$?
+    out="$("$ORCINIT" agent codex --name reviewer firesoc --split 2>&1)" || ret=$?
     if [ $ret -eq 0 ] && grep -q 'reviewer-firesoc' "$TMP/start.log" 2>/dev/null; then
         report_tap 8 "orcinit menerima scope setelah flag (--name X <scope>)" 0
     else
@@ -184,7 +186,7 @@ test_8() { # scope after flags
 test_9() { # sibling pane when the caller is busy
     fixture_stateful
     local out ret=0
-    out="$("$ORCINIT" agent pi --name builder firesoc 2>&1)" || ret=$?
+    out="$("$ORCINIT" agent pi --name builder firesoc --split 2>&1)" || ret=$?
     if [ $ret -eq 0 ] && grep -q 'builder-firesoc.*--pane tp:split' "$TMP/start.log" 2>/dev/null; then
         report_tap 9 "orcinit memulai agen di pane saudara saat pane pemanggil sibuk" 0
     else
@@ -196,7 +198,7 @@ test_9() { # sibling pane when the caller is busy
 test_10() { # pig shorthand runs the wrapper with the pi manifest
     fixture "if [ \"\$1\" = \"pig-firesoc\" ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; elif [ -f $TMP/run.log ]; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
     local out ret=0
-    out="$("$ORCINIT" agent pig firesoc --name pig 2>&1)" || ret=$?
+    out="$("$ORCINIT" agent pig firesoc --name pig --split 2>&1)" || ret=$?
     if [ $ret -eq 0 ] && grep -q 'HERDR_AGENT=pi pig-herdr' "$TMP/run.log" 2>/dev/null; then
         report_tap 10 "orcinit pig menjalankan wrapper dengan HERDR_AGENT=pi" 0
     else
@@ -238,8 +240,9 @@ test_13() { # --bin: agen baru terlihat beberapa saat setelah pane run, lalu di-
     # agent_get fails for the first two calls after the run, then reports an agent
     export HERDR_AGENT_GET_CMD="if grep -qx \"\$1\" $TMP/named 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"name\":\"\$1\",\"agent\":\"pi\"}}}'; elif [ \"\$1\" = \"tp:split\" ] && [ -f $TMP/run.log ]; then n=\$(wc -l < $TMP/seen); if [ \"\$n\" -lt 2 ]; then echo \"x\" >> $TMP/seen; echo '{\"error\":\"not_found\"}'; else echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:split\",\"agent\":\"pi\"}}}'; fi; else echo '{\"error\":\"not_found\"}'; fi"
     export HERDR_AGENT_RENAME_CMD="echo \"\$1\" >> $TMP/named; echo \"rename \$0 \$@\" >> $TMP/rename.log; echo '{\"result\":{}}'"
+    export HERDR_PANE_LIST_CMD="if [ -f $TMP/run.log ]; then echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"},{\"pane_id\":\"tp:split\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent\":\"pi\",\"agent_status\":\"idle\"}]}}'; else echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'; fi"
     local out ret=0
-    out="$("$ORCINIT" orc --bin pig-herdr 2>&1)" || ret=$?
+    out="$("$ORCINIT" orc --bin pig-herdr --split 2>&1)" || ret=$?
     if [ $ret -eq 0 ] && grep -q 'orc-firesoc' "$TMP/named" 2>/dev/null; then
         report_tap 13 "orcinit --bin menunggu agen muncul lalu menamainya (bukan menyerah)" 0
     else
@@ -251,11 +254,41 @@ test_13() { # --bin: agen baru terlihat beberapa saat setelah pane run, lalu di-
 test_14() { # agen tidak pernah muncul -> exit 4 dan pane yang dibuat ditutup
     fixture
     local out ret=0
-    out="$("$ORCINIT" orc --bin pig-herdr 2>&1)" || ret=$?
+    out="$("$ORCINIT" orc --bin pig-herdr --split 2>&1)" || ret=$?
     if [ $ret -eq 4 ] && grep -q 'close tp:split' "$TMP/close.log" 2>/dev/null; then
         report_tap 14 "orcinit --bin menutup pane yang dibuat bila agen tak pernah muncul" 0
     else
         report_tap 14 "orcinit --bin menutup pane yang dibuat bila agen tak pernah muncul" 1 "exit=$ret out=$out close=$(cat "$TMP/close.log" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_15() { # pane id berubah setelah split: nama harus mendarat di pane agen, bukan pemanggil
+    fixture
+    export HERDR_PANE_LIST_CMD="if [ -f $TMP/run.log ]; then echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"},{\"pane_id\":\"tp:fresh\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent\":\"pi\",\"agent_status\":\"idle\"}]}}'; else echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"},{\"pane_id\":\"tp:stale\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"/tmp/proj/firesoc\",\"agent_status\":\"unknown\"}]}}'; fi"
+    export HERDR_PANE_SPLIT_CMD="echo '{\"result\":{\"pane\":{\"pane_id\":\"tp:stale\"}}}'"
+    export HERDR_AGENT_GET_CMD="if grep -qx orc-firesoc $TMP/named 2>/dev/null; then echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:fresh\",\"name\":\"orc-firesoc\",\"agent\":\"pi\"}}}'; else echo '{\"error\":\"not_found\"}'; fi"
+    export HERDR_AGENT_RENAME_CMD="echo \"\$1\" >> $TMP/named; echo \"rename \$0 \$1\" >> $TMP/rename.log; echo '{\"result\":{}}'"
+    local out ret=0
+    out="$("$ORCINIT" orc --bin pig-herdr --split 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && grep -q 'rename tp:fresh orc-firesoc' "$TMP/rename.log" 2>/dev/null \
+        && ! grep -q 'rename tp:root orc-firesoc' "$TMP/rename.log" 2>/dev/null; then
+        report_tap 15 "orcinit menamai pane agen hasil discovery, bukan id split yang basi / pane pemanggil" 0
+    else
+        report_tap 15 "orcinit menamai pane agen hasil discovery, bukan id split yang basi / pane pemanggil" 1 "exit=$ret out=$out named=$(cat "$TMP/named" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_16() { # default in-place: dry-run menunjukkan pane ini sendiri, tanpa split
+    fixture
+    local out ret=0
+    out="$("$ORCINIT" orc --bin pig-herdr --dry-run 2>&1)" || ret=$?
+    if [ $ret -eq 0 ] && echo "$out" | grep -q '(in-place: pane ini)' \
+        && echo "$out" | grep -q 'target=tp:root'; then
+        report_tap 16 "default in-place: dry-run merencanakan pane pemanggil jadi peran" 0
+    else
+        report_tap 16 "default in-place: dry-run merencanakan pane pemanggil jadi peran" 1 "exit=$ret out=$out"
     fi
     cleanup
 }
@@ -274,6 +307,8 @@ test_11
 test_12
 test_13
 test_14
+test_15
+test_16
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

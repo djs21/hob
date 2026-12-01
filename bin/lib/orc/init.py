@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import sys
 import time
 from typing import Any
@@ -46,6 +47,7 @@ Argumen:
   --name <slug>    nama peran eksplisit (suffix -<scope> selalu ditempel)
   --worktree <b>   buat/buka worktree branch <b> dan jalankan agen di sana
   --bind           jangan buat/buka workspace; pane harus sudah di scope itu
+  --split          paksa pane saudara (default: pane ini sendiri jadi peran)
   --takeover       ganti Orc lama (di-rename retired-orc-<scope>-<HHMMSS>)
   --brief          kirim satu baris "BRIEF <path> :: baca dan ikuti"
   --dry-run        cetak rencana, tidak mengubah apa pun
@@ -53,7 +55,9 @@ Argumen:
 
 Perilaku:
   * satu Orc per scope: idempoten di pane yang sama, exit 3 bila pane lain memegangnya
-  * agen dimulai di pane baru bila pane pemanggil masih menjalankan orcinit
+  * default: pane tempat orcinit dijalankan MENJADI Orc/pekerja (exec);
+    pakai --split bila ingin pane saudara, dan fallback ke pane baru terjadi
+    bila pane ini belum berada di workspace scope-nya
   * brief selalu ditulis ke state/brief/<scope>/brief-<peran>.md
 
 Exit code:
@@ -89,6 +93,84 @@ def _take(args: list[str], name: str) -> tuple[str, list[str]]:
 def _agent_pane(client: Any, name: str) -> str:
     info = client.agent_get(name)
     return str((info or {}).get("pane_id") or "")
+
+
+def _panes(client: Any) -> list[dict[str, Any]]:
+    try:
+        return list(client.pane_list())
+    except BridgeError:
+        return []
+
+
+def _pane_record(client: Any, pane_id: str) -> dict[str, Any] | None:
+    for pane in _panes(client):
+        if pane.get("pane_id") == pane_id:
+            return pane
+    return None
+
+
+def resolve_fresh_pane(client: Any, stale: str, workspace_id: str, project: str,
+                       self_pane: str) -> str:
+    """A pane that is really free, even if Herdr renumbered panes since the split.
+
+    Pane ids are opaque handles, not identity: a split or move can change them,
+    so a remembered id may now name a different pane (or none). Prefer the id
+    when it still points at a free pane, otherwise pick the free pane in this
+    workspace whose cwd is the project -- never the caller's own pane.
+    """
+    record = _pane_record(client, stale)
+    if record is not None and not record.get("agent") and stale != self_pane:
+        return stale
+    candidate = ""
+    for pane in _panes(client):
+        pane_id = str(pane.get("pane_id") or "")
+        if not pane_id or pane_id == self_pane:
+            continue
+        if workspace_id and pane.get("workspace_id") != workspace_id:
+            continue
+        if pane.get("agent"):
+            continue
+        cwd = os.path.normpath(str(pane.get("foreground_cwd") or pane.get("cwd") or ""))
+        if project and cwd and cwd != os.path.normpath(project):
+            continue
+        candidate = pane_id
+        break
+    if candidate:
+        return candidate
+    return stale if stale and stale != self_pane else ""
+
+
+def name_started_agent(client: Any, workspace_id: str, manifest: str, self_pane: str,
+                       desired: str, timeout: float = 20.0) -> bool:
+    """Find the agent this call started and give it the role name.
+
+    Discovery, not the recalled pane id: the role name must land on the pane that
+    actually runs the new agent, and the caller's pane must never be renamed.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _agent_pane(client, desired):
+            return True
+        for pane in _panes(client):
+            pane_id = str(pane.get("pane_id") or "")
+            if not pane_id or pane_id == self_pane:
+                continue
+            if workspace_id and pane.get("workspace_id") != workspace_id:
+                continue
+            if str(pane.get("agent") or "") != manifest:
+                continue
+            if str(pane.get("name") or ""):
+                continue
+            try:
+                client.agent_rename(pane_id, desired)
+            except BridgeError:
+                continue
+            for _ in range(20):
+                if _agent_pane(client, desired):
+                    return True
+                time.sleep(0.25)
+        time.sleep(0.5)
+    return False
 
 
 def wait_and_name(client: Any, pane: str, desired: str, timeout: float = 20.0) -> bool:
@@ -165,6 +247,7 @@ def main(argv: list[str]) -> int:
     name, args = _take(args, "--name")
     worktree, args = _take(args, "--worktree")
     bind, args = _flag(args, "--bind")
+    force_split, args = _flag(args, "--split")
     takeover, args = _flag(args, "--takeover")
     brief, args = _flag(args, "--brief")
     dry_run, args = _flag(args, "--dry-run")
@@ -215,12 +298,26 @@ def main(argv: list[str]) -> int:
         print(f"orcinit: tidak bisa menentukan scope dari '{project}'", file=sys.stderr)
         return USAGE
 
+    # --- in-place or sibling -------------------------------------------
+    # The default is the pane the human ran this in: exec the agent there so the
+    # pane itself becomes the role. `--split` asks for a sibling pane instead.
+    caller_ws = scope_mod.pane_workspace(client, self_pane)
+    caller_label = scope_mod.slugify(scope_mod.workspace_label(client, caller_ws)) if caller_ws else ""
+    caller_has_agent = client.agent_get(self_pane) is not None
+    in_place = (not force_split and not bind and not worktree
+                and not caller_has_agent and caller_ws and caller_label == scope)
+    if in_place:
+        workspace_id = caller_ws
+
     # --- workspace ------------------------------------------------------
-    workspace_id = ""
+    if not in_place:
+        workspace_id = ""
     target = self_pane
     fresh = ""
     created_pane = ""
-    if bind:
+    if in_place:
+        pass
+    elif bind:
         workspace_id = scope_mod.pane_workspace(client, self_pane)
         if not workspace_id:
             print(f"orcinit --bind: pane '{self_pane}' tidak punya workspace", file=sys.stderr)
@@ -300,7 +397,9 @@ def main(argv: list[str]) -> int:
                               f"brief-{role}.md")
 
     if dry_run:
-        print(f"PLAN scope={scope} workspace={workspace_id or '<baru>'} target={target} "
+        print(f"PLAN scope={scope} workspace={workspace_id or '<baru>'} "
+              f"target={self_pane if in_place else target}"
+              f"{' (in-place: pane ini)' if in_place else ''} "
               f"agent={desired} kind={kind} brief={brief_path}"
               + (f" bin={binary}" if binary else ""))
         if retired:
@@ -314,6 +413,50 @@ def main(argv: list[str]) -> int:
             client.agent_rename(_agent_pane(client, f"orc-{scope}"), retired)
         except BridgeError:
             pass
+
+    # --- in-place: this pane becomes the agent ---------------------------
+    if in_place:
+        os.makedirs(os.path.dirname(brief_path), exist_ok=True)
+        with open(brief_path, "w", encoding="utf-8") as handle:
+            handle.write(_brief_text(role, scope, desired, self_pane, project))
+        absolute = os.path.realpath(brief_path)
+        if binary:
+            command = f"{binary}"
+            if extra:
+                command += " " + " ".join(shlex.quote(a) for a in extra)
+        else:
+            command = kind
+            if extra:
+                command += " " + " ".join(shlex.quote(a) for a in extra)
+        libdir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        helper_env = dict(os.environ)
+        helper_env["PYTHONPATH"] = libdir + (":" + helper_env["PYTHONPATH"]
+                                             if helper_env.get("PYTHONPATH") else "")
+        helper_args = [sys.executable, "-m", "orc.selfname", "--pane", self_pane,
+                       "--name", desired]
+        if brief:
+            helper_args += ["--brief", absolute]
+        try:
+            subprocess.Popen(helper_args, env=helper_env, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        print("ORCINIT SIAP")
+        print(f"  scope     : {scope}")
+        print(f"  workspace : {workspace_id}")
+        print(f"  pane      : {self_pane} (pane ini, in-place)")
+        print(f"  agen      : {desired} ({kind})")
+        print(f"  brief     : {brief_path}")
+        print(f"  export    : export ORCMAIL_SCOPE={scope}")
+        print(f"  catatan   : pane ini sekarang menjalankan {desired}; "
+              "kembali ke shell setelah agen keluar", flush=True)
+        agent_env = dict(os.environ)
+        agent_env["HERDR_AGENT"] = manifest or kind
+        try:
+            os.execvpe("sh", ["sh", "-c", command], agent_env)
+        except OSError as exc:
+            print(f"orcinit: gagal menjalankan '{command}': {exc}", file=sys.stderr)
+            return UNVERIFIED
 
     # --- start or rename ------------------------------------------------
     current = client.agent_get(target)
@@ -335,11 +478,24 @@ def main(argv: list[str]) -> int:
             command = f"HERDR_AGENT={manifest or kind} {binary}"
             if extra:
                 command += " " + " ".join(shlex.quote(a) for a in extra)
-            if start_target == self_pane:
+            start_target = resolve_fresh_pane(client, start_target, workspace_id,
+                                              project, self_pane)
+            if not start_target or start_target == self_pane:
                 print("orcinit: --bin butuh pane baru; pane pemanggil sedang sibuk",
                       file=sys.stderr)
                 return UNVERIFIED
+            created_pane = start_target
             client.pane_run(start_target, command)
+            if not name_started_agent(client, workspace_id, manifest or kind,
+                                      self_pane, desired):
+                try:
+                    client.pane_close(created_pane)
+                except BridgeError:
+                    pass
+                print(f"orcinit: agen '{desired}' tidak muncul setelah inisiasi "
+                      f"(pane {created_pane}, pane ditutup); periksa pane itu atau "
+                      "jalankan dengan --kind alih-alih --bin", file=sys.stderr)
+                return UNVERIFIED
         else:
             try:
                 client.agent_start(desired, kind, start_target, extra)
@@ -348,6 +504,9 @@ def main(argv: list[str]) -> int:
                       file=sys.stderr)
                 return UNVERIFIED
         target = start_target
+
+    if binary:
+        target = _agent_pane(client, desired) or target
 
     if not wait_and_name(client, target, desired):
         # Do not leave a pane we created running an unnamed agent: close it and
