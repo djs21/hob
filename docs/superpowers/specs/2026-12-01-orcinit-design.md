@@ -156,3 +156,41 @@ TAP, offline through the existing `HERDR_*_CMD` injection points:
    sends unroutable messages to `legacy`;
 10. the `.gitignore` invariant: `state/*/.gitkeep` is trackable, scoped mail is
     not.
+
+## 8. Follow-up decisions (2026-12-01, after review)
+
+These supersede the corresponding parts above; they are implemented as a
+separate, ordered body of work (see the sbeads board).
+
+**D1 — Full port to Python.** `bin/orcmail`, `bin/orcinit`, `bin/orc-notice`
+become Python programs (same file names, same CLI contract: subcommands, output
+lines, exit codes). `bin/herdr-watch` is already Python and shares the package.
+Shell remains only for `bin/install.sh` and the TAP harnesses. Rationale:
+`bin/orcmail` had grown to 1860 lines of bash with 11 inline `python3 -c` calls
+and 30 `jq` invocations, all for JSON that Python parses natively; the two
+existing implementations also disagreed once on the socket default
+(hob-1pi).
+
+**D2 — `orcinit` stands alone.** `orcinit <orc|agent> ...` ships as `bin/orcinit`
+and is no longer a subcommand of `orcmail`. `orcmail` keeps the mailbox, board,
+order and migration responsibilities. Shared code lives in `bin/lib/orc/`.
+
+**D3 — `orcinit` accepts a command, not only a Herdr kind.** `kind` is validated
+against Herdr's agent kinds (`pi|claude|codex|...`), which is why
+`orcinit orc pig-herdr` fails. Add `--bin <command>` (runs the command in the
+pane with `HERDR_AGENT=<manifest>`), the shorthand `pig` (wrapper
+`pig-herdr` + manifest `pi`), and `-- <args>` passthrough to the agent binary,
+so named profiles such as `agy/agyu/agyl/agys` can differ by arguments.
+
+**D4 — `--worktree <branch>` inherits the project scope.** `orcinit agent codex
+--name agent1 --worktree feat-x` creates or opens that worktree
+(`herdr worktree create|open`), starts the agent in the worktree workspace's
+root pane, and keeps writing to `state/inbox/<project>/`. Only code is
+isolated; coordination stays in one mailbox, so one Orc per project still holds.
+
+**D5 — Address agents by name, not by pane.** `order`, `board set/show/done`
+and `deal` accept an agent name and resolve it to its pane; pane ids remain
+valid aliases. Board files are keyed by agent name, with `pane_id` recorded
+inside the JSON. Mail front matter gains `from_agent`; `from_pane` stays because
+scope derivation and migration depend on it. Existing pane-keyed board files are
+migrated by a dedicated step.
