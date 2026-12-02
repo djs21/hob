@@ -46,13 +46,14 @@ run_watch() { # $1 = replay file, rest = extra args
 		HERDR_WATCH_READ_FIXTURE="${READ_FIXTURE:-$FIX/blocked-podman-dialog.txt}" \
 		FAIL_NOTICE="${FAIL_NOTICE:-0}" \
 		HERDR_WATCH_WORKSPACE_LABELS="${WORKSPACE_LABELS:-}" \
+		HERDR_WATCH_ORC_PANES="${ORC_PANES:-}" \
 		python3 "$WATCH" --replay-file "$replay" --no-state \
 		--debounce "${DEBOUNCE:-0}" "$@" >"$TMP/out.log" 2>"$TMP/err.log"
 }
 
 reset_log() { : >"$TMP/notice.log"; }
 
-printf '1..13\n'
+printf '1..14\n'
 
 # 1. a blocked pane produces exactly one notice
 reset_log
@@ -175,6 +176,16 @@ if grep -q 'DONE' "$TMP/notice.log" && ! grep -E -q 'esc to cancel|shortcuts|Pre
 	ok "notice done valid tidak mencetak teks footer layar"
 else
 	not_ok "notice done tidak boleh memuat footer layar" "$(cat "$TMP/notice.log")"
+fi
+
+# 14. pane Orc tidak pernah dinotifikasi: Orc tidak perlu diberi tahu dirinya sendiri
+reset_log
+printf '{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"working"}}\n{"data":{"pane_id":"wG:p2K","agent":"agy","agent_status":"done"}}\n' >"$TMP/events-orc.jsonl"
+ORC_PANES="wG:p2K" READ_FIXTURE="$TMP/screen-footer-working.txt" run_watch "$TMP/events-orc.jsonl"
+if [ ! -s "$TMP/notice.log" ]; then
+	ok "pane Orc tidak dinotifikasi untuk transisinya sendiri"
+else
+	not_ok "pane Orc tidak boleh dinotifikasi" "$(cat "$TMP/notice.log")"
 fi
 
 # A non-blocking usability check: the CLI must document itself.

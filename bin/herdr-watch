@@ -162,6 +162,24 @@ def agent_list(path: str) -> list[dict]:
     return out.get("result", {}).get("agents", [])
 
 
+def orc_pane_ids(path: str, is_replay: bool = False) -> set[str]:
+    """Panes whose agent is named orc-*: an Orc must never notify itself.
+
+    HERDR_WATCH_ORC_PANES overrides the lookup for tests and for a replay run,
+    where the API is not reachable but the exclusion still has to be checked.
+    """
+    override = os.environ.get("HERDR_WATCH_ORC_PANES", "")
+    if override:
+        return {part.strip() for part in override.split(",") if part.strip()}
+    if is_replay:
+        return set()
+    try:
+        return {str(item.get("pane_id")) for item in agent_list(path)
+                if str(item.get("name") or "").startswith("orc-")}
+    except Exception:  # noqa: BLE001 - the watcher must keep running
+        return set()
+
+
 def agent_get(path: str, pane_id: str, is_replay: bool = False) -> dict | None:
     """Fetch structured agent status directly from Herdr API via agent.get.
     HERDR_WATCH_API_FIXTURE injects API response for testing without a socket.
@@ -426,6 +444,8 @@ def handle_event(panel: dict, args, notify_states: set[str]) -> None:
         return
     if pane_id in args.exclude or pane_id == args.orc_pane:
         return
+    if pane_id in orc_pane_ids(args.socket, bool(args.replay_file)):
+        return
     if args.include and pane_id not in args.include:
         return
 
@@ -670,8 +690,10 @@ def main(argv: list[str]) -> int:
         with LOCK:
             SEEN[pane_id] = "blocked"
         emit(f"{time.strftime('%H:%M:%S')} {pane_id} blocked (at startup) {agent.get('agent') or '?'}")
-        if not args.print_only and should_notify(pane_id, "blocked", None, reason,
-                                                 notify_states, args.debounce):
+        if (not args.print_only
+                and pane_id not in orc_pane_ids(args.socket, bool(args.replay_file))
+                and should_notify(pane_id, "blocked", None, reason,
+                                  notify_states, args.debounce)):
             notify("BLOCKED", pane_id, agent.get("agent") or "?",
                    reason, workspace_scope(args.socket, agent.get("workspace_id") or "",
                                            is_replay=bool(args.replay_file)))
