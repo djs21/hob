@@ -12,7 +12,7 @@ orcinit-test — TAP suite (offline).
 
 Usage: orcinit-test [-h|--help]
 
-Runs the orcinit TAP suite (12 checks) offline through HERDR_*_CMD fixtures.
+Runs 27 checks over role initiation offline through HERDR_*_CMD fixtures.
 Prints TAP ("ok N - ..."); exit 0 when every check passes, 1 otherwise.
 Contoh:
 Contoh: bin/orcinit-test            # jalankan suite
@@ -30,7 +30,7 @@ ORCINIT="$REPO_DIR/bin/orcinit"
 TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=16
+TOTAL_TESTS=27
 PASSED=0
 FAILED=0
 
@@ -293,6 +293,175 @@ test_16() { # default in-place: dry-run menunjukkan pane ini sendiri, tanpa spli
     cleanup
 }
 
+agents_fixture() { # $1 = project dir; pane cwd points there, --split avoids exec
+    fixture_stateful
+    mkdir -p "$1" "$1/sub"
+    export HERDR_PANE_LIST_CMD="echo '{\"result\":{\"panes\":[{\"pane_id\":\"tp:root\",\"workspace_id\":\"tw1\",\"foreground_cwd\":\"$1\",\"agent_status\":\"unknown\"}]}}'"
+}
+
+run_agents() { # run_agents <dir> [extra flags...]
+    local dir="$1"; shift
+    ( cd "$dir" && "$ORCINIT" agent pi --split --name w1 firesoc "$@" 2>&1 )
+}
+
+test_17() { # tidak ada AGENTS.md -> dibuat dengan blok kontrak
+    local d="$TMP/t17" out ret=0
+    agents_fixture "$d"
+    out=$(run_agents "$d") || ret=$?
+    if [ "$ret" -eq 0 ] && [ -f "$d/AGENTS.md" ] \
+        && grep -q 'orcflow:begin' "$d/AGENTS.md" && grep -q 'version=1' "$d/AGENTS.md"; then
+        report_tap 17 "orcinit membuat AGENTS.md berisi blok kontrak" 0
+    else
+        report_tap 17 "orcinit membuat AGENTS.md berisi blok kontrak" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_18() { # AGENTS.md ada tanpa blok -> append, prosa lama utuh
+    local d="$TMP/t18" out ret=0
+    agents_fixture "$d"
+    printf '# Proyek\n\nAturan manual yang harus selamat.\n' >"$d/AGENTS.md"
+    out=$(run_agents "$d") || ret=$?
+    if [ "$ret" -eq 0 ] && grep -q 'Aturan manual yang harus selamat' "$d/AGENTS.md" \
+        && grep -q 'orcflow:begin' "$d/AGENTS.md"; then
+        report_tap 18 "AGENTS.md tanpa blok: append, prosa lama utuh" 0
+    else
+        report_tap 18 "AGENTS.md tanpa blok: append, prosa lama utuh" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_19() { # dijalankan lagi -> unchanged, tetap satu blok
+    local d="$TMP/t19" out ret=0
+    agents_fixture "$d"
+    run_agents "$d" >/dev/null 2>&1
+    out=$(run_agents "$d") || ret=$?
+    local count
+    count=$(grep -c 'orcflow:begin' "$d/AGENTS.md")
+    if [ "$ret" -eq 0 ] && [ "$count" -eq 1 ] && echo "$out" | grep -q 'unchanged'; then
+        report_tap 19 "AGENTS.md idempoten: unchanged dan tetap satu blok" 0
+    else
+        report_tap 19 "AGENTS.md idempoten: unchanged dan tetap satu blok" 1 "exit=$ret count=$count out=$out"
+    fi
+    cleanup
+}
+
+test_20() { # blok diedit tangan -> tolak, --force-agents menimpa
+    local d="$TMP/t20" out ret=0 out2 ret2=0
+    agents_fixture "$d"
+    run_agents "$d" >/dev/null 2>&1
+    sed -i 's/Bootstrap: `orcflow doctor/EDIT TANGAN: `orcflow doctor/' "$d/AGENTS.md"
+    local before after_refused
+    before=$(cat "$d/AGENTS.md")
+    out=$(run_agents "$d") || ret=$?
+    after_refused=$(cat "$d/AGENTS.md")
+    out2=$(run_agents "$d" --force-agents) || ret2=$?
+    if [ "$ret" -eq 3 ] && [ "$before" = "$after_refused" ] \
+        && [ "$ret2" -eq 0 ] && ! grep -q 'EDIT TANGAN' "$d/AGENTS.md"; then
+        report_tap 20 "blok editan tangan ditolak; --force-agents menimpa" 0
+    else
+        report_tap 20 "blok editan tangan ditolak; --force-agents menimpa" 1 "exit=$ret/$ret2 out=$out / $out2"
+    fi
+    cleanup
+}
+
+test_21() { # blok versi lama -> diganti, prosa sebelum/sesudah tetap
+    local d="$TMP/t21" out ret=0
+    agents_fixture "$d"
+    printf 'SEBELUM\n<!-- orcflow:begin scope=firesoc version=0 hash=sha256:0 -->\nblok lama\n<!-- orcflow:end -->\nSESUDAH\n' >"$d/AGENTS.md"
+    out=$(run_agents "$d") || ret=$?
+    if [ "$ret" -eq 0 ] && grep -q 'version=1' "$d/AGENTS.md" \
+        && ! grep -q 'blok lama' "$d/AGENTS.md" \
+        && grep -q 'SEBELUM' "$d/AGENTS.md" && grep -q 'SESUDAH' "$d/AGENTS.md"; then
+        report_tap 21 "blok versi lama diganti, prosa sekitar utuh" 0
+    else
+        report_tap 21 "blok versi lama diganti, prosa sekitar utuh" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_22() { # dua blok -> error, bukan menebak
+    local d="$TMP/t22" out ret=0
+    agents_fixture "$d"
+    printf '<!-- orcflow:begin version=1 hash=sha256:0 -->\na\n<!-- orcflow:end -->\n<!-- orcflow:begin version=1 hash=sha256:1 -->\nb\n<!-- orcflow:end -->\n' >"$d/AGENTS.md"
+    out=$(run_agents "$d") || ret=$?
+    if [ "$ret" -eq 3 ] && echo "$out" | grep -q 'lebih dari satu'; then
+        report_tap 22 "dua blok kontrak = error, bukan menebak" 0
+    else
+        report_tap 22 "dua blok kontrak = error, bukan menebak" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_23() { # AGENTS.md bersarang tidak disentuh
+    local d="$TMP/t23" out ret=0
+    agents_fixture "$d"
+    printf 'anak\n' >"$d/sub/AGENTS.md"
+    out=$(run_agents "$d") || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$(cat "$d/sub/AGENTS.md")" = "anak" ]; then
+        report_tap 23 "AGENTS.md bersarang tidak disentuh" 0
+    else
+        report_tap 23 "AGENTS.md bersarang tidak disentuh" 1 "exit=$ret child=$(cat "$d/sub/AGENTS.md" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_24() { # brief dimulai dengan bootstrap dua doctor
+    local d="$TMP/t24" out ret=0
+    agents_fixture "$d"
+    out=$(run_agents "$d") || ret=$?
+    local brief="$TMP/state/brief/firesoc/brief-agent.md"
+    if [ "$ret" -eq 0 ] && grep -q 'orcflow doctor && orcmail doctor' "$brief"; then
+        report_tap 24 "brief dimulai dengan bootstrap doctor" 0
+    else
+        report_tap 24 "brief dimulai dengan bootstrap doctor" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
+test_25() { # brief memuat tool wajib dan larangan dari policy
+    local d="$TMP/t25" out ret=0
+    agents_fixture "$d"
+    mkdir -p "$d/.orcflow"
+    printf 'authority:\n  close: orc\nvcs:\n  commit_by: worker\n' >"$d/.orcflow/policy.yaml"
+    out=$(run_agents "$d") || ret=$?
+    local brief="$TMP/state/brief/firesoc/brief-agent.md"
+    if [ "$ret" -eq 0 ] && grep -q 'orcflow` (wajib)' "$brief" \
+        && grep -q 'orcmail` (wajib)' "$brief" \
+        && grep -q 'jangan menutup bead sendiri' "$brief" \
+        && grep -q 'commit oleh: worker' "$brief"; then
+        report_tap 25 "brief memuat tool wajib dan larangan dari policy" 0
+    else
+        report_tap 25 "brief memuat tool wajib dan larangan dari policy" 1 "exit=$ret brief=$(head -30 "$brief" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_26() { # --brief mengirim satu baris pointer
+    local d="$TMP/t26" out ret=0
+    agents_fixture "$d"
+    out=$(run_agents "$d" --brief) || ret=$?
+    if [ "$ret" -eq 0 ] && grep -q 'BRIEF .*brief-agent.md' "$TMP/prompt.log" 2>/dev/null; then
+        report_tap 26 "--brief mengirim satu baris pointer BRIEF" 0
+    else
+        report_tap 26 "--brief mengirim satu baris pointer BRIEF" 1 "exit=$ret log=$(cat "$TMP/prompt.log" 2>/dev/null)"
+    fi
+    cleanup
+}
+
+test_27() { # brief menyebut scope untuk export
+    local d="$TMP/t27" out ret=0
+    agents_fixture "$d"
+    out=$(run_agents "$d") || ret=$?
+    local brief="$TMP/state/brief/firesoc/brief-agent.md"
+    if [ "$ret" -eq 0 ] && grep -q 'ORCMAIL_SCOPE=firesoc' "$brief"; then
+        report_tap 27 "brief menyebut export ORCMAIL_SCOPE" 0
+    else
+        report_tap 27 "brief menyebut export ORCMAIL_SCOPE" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
 test_1
 test_2
 test_3
@@ -309,6 +478,17 @@ test_13
 test_14
 test_15
 test_16
+test_17
+test_18
+test_19
+test_20
+test_21
+test_22
+test_23
+test_24
+test_25
+test_26
+test_27
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

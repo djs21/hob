@@ -50,6 +50,8 @@ Argumen:
   --split          paksa pane saudara (default: pane ini sendiri jadi peran)
   --takeover       ganti Orc lama (di-rename retired-orc-<scope>-<HHMMSS>)
   --brief          kirim satu baris "BRIEF <path> :: baca dan ikuti"
+  --no-agents      jangan sentuh AGENTS.md (blok kontrak tidak ditulis)
+  --force-agents   timpa blok AGENTS.md yang diedit tangan (hash tidak cocok)
   --dry-run        cetak rencana, tidak mengubah apa pun
   -- <arg...>      argumen tambahan untuk agen (mis. profil agy)
 
@@ -198,29 +200,20 @@ def wait_and_name(client: Any, pane: str, desired: str, timeout: float = 20.0) -
     return False
 
 
+
+
+def _policy(project: str) -> dict:
+    """Effective policy for the project, or deny-all defaults when unreadable."""
+    try:
+        from .flow import policy as policy_mod
+        return policy_mod.load(project)
+    except Exception:  # noqa: BLE001 - a broken policy must not block role setup
+        return {}
+
+
 def _brief_text(role: str, scope: str, agent: str, pane: str, project: str) -> str:
-    lines = [
-        f"# Brief {role} — scope {scope}",
-        "",
-        f"Peran   : {role} ({agent})",
-        f"Scope   : {scope}",
-        f"Pane    : {pane}",
-        f"Proyek  : {project}",
-        "",
-        "## Kontrak",
-        "",
-        "- Bootstrap tiap order: `bin/orcmail doctor`; bila TIDAK SIAP, berhenti dan lapor.",
-        f"- Identitas: `export ORCMAIL_SCOPE={scope}`",
-        '- Lapor: `bin/orcmail report "<subjek>" --file <berkas>` atau `orc-notice done "<satu baris>`.',
-        '- Butuh keputusan: `bin/orcmail ask "<subjek>" --text "<rincian>"`.',
-        "- Hasil panjang wajib ke berkas; jangan hanya di scrollback.",
-        "- Dilarang `git commit`, `git push`, dan `sbeads close` (wewenang Orc).",
-        "- Tanpa `sleep` menunggu balasan; akhiri turn setelah lapor.",
-    ]
-    if role == "orc":
-        lines.append("- Sebagai Orc: `orcmail order <pane>` hanya ke pane idle/done; "
-                     "`orcmail deal <pane> <1-4>` untuk dialog izin.")
-    return "\n".join(lines) + "\n"
+    from .flow import brief as brief_mod
+    return brief_mod.render(role, scope, agent, pane, project, _policy(project))
 
 
 def main(argv: list[str]) -> int:
@@ -250,6 +243,8 @@ def main(argv: list[str]) -> int:
     force_split, args = _flag(args, "--split")
     takeover, args = _flag(args, "--takeover")
     brief, args = _flag(args, "--brief")
+    no_agents, args = _flag(args, "--no-agents")
+    force_agents, args = _flag(args, "--force-agents")
     dry_run, args = _flag(args, "--dry-run")
     scoped_flag, args = _take(args, "--scope")
 
@@ -406,7 +401,24 @@ def main(argv: list[str]) -> int:
             print(f"PLAN rename-holder orc-{scope} -> {retired}")
         if brief:
             print(f"PLAN prompt {target}: BRIEF {brief_path} :: baca dan ikuti")
+        if not no_agents:
+            print(f"PLAN agents {os.path.join(project, 'AGENTS.md')} "
+                  f"(blok kontrak scope={scope})")
         return 0
+
+    # --- AGENTS.md contract block ---------------------------------------
+    if not no_agents:
+        from .flow import agents_md as agents_md_mod
+        try:
+            action, note = agents_md_mod.apply(project, scope, _policy(project),
+                                               force=force_agents)
+        except agents_md_mod.AgentsError as exc:
+            print(f"orcinit: {exc}", file=sys.stderr)
+            return 3
+        except OSError as exc:
+            print(f"orcinit: AGENTS.md dilewati: {exc}", file=sys.stderr)
+            action, note = "skipped", ""
+        print(f"AGENTS.md: {action}" + (f" ({note})" if note else ""))
 
     if retired:
         try:
