@@ -63,11 +63,17 @@ def apply(root: str, scope: str, policy: dict[str, Any],
     if current.startswith("\n"):
         current = current[1:]
     expected = hashlib.sha256(current.encode()).hexdigest()[:16]
+    wanted = hashlib.sha256(_body(scope, policy).encode()).hexdigest()[:16]
     recorded = str(attrs.get("hash") or "").split(":", 1)[-1]
     version = str(attrs.get("version") or "")
-    if version == VERSION and recorded == expected:
+    hand_edited = recorded != expected
+    # "unchanged" means three things agree: the block was not hand-edited, it is
+    # at the current version, and the text on disk is what the CURRENT policy
+    # renders. Comparing only the first two is the bug that let a policy change
+    # (commit owner, close owner) silently keep the old contract.
+    if version == VERSION and not hand_edited and recorded == wanted:
         return "unchanged", note
-    if version == VERSION and not force:
+    if version == VERSION and hand_edited and not force:
         raise AgentsError(
             "blok kontrak AGENTS.md diedit tangan (hash tidak cocok); "
             "pakai --force-agents untuk menimpanya")
@@ -108,13 +114,14 @@ def prohibitions(policy: dict[str, Any]) -> list[str]:
     authority = dict(policy.get("authority") or {})
     vcs = dict(policy.get("vcs") or {})
     tracker = dict(policy.get("tracker") or {})
-    if str(authority.get("close") or "none") != "orcflow":
-        rules.append("jangan menutup bead sendiri; hanya pemilik wewenang di "
-                     "policy yang menutup (`orcmail ask` bila perlu)")
-    if str(vcs.get("commit_by") or "none") != "agent":
-        rules.append(f"commit oleh: {vcs.get('commit_by') or 'none'} — "
-                     "jangan commit di luar itu")
-    if not vcs.get("allow_push"):
+    # The reader of this block is a WORKER, so the close rule always applies:
+    # naming the owner is what changes, and a worker is never the owner.
+    owner = str(authority.get("close") or "none")
+    rules.append(f"jangan menutup bead sendiri; penutup menurut policy: {owner} "
+                 "(`orcmail ask` bila perlu)")
+    rules.append(f"commit oleh: {vcs.get('commit_by') or 'none'} — "
+                 "jangan commit di luar itu")
+    if not authority.get("allow_push"):
         rules.append("jangan push")
     if str(tracker.get("kind") or "none") in ("sbeads", "bd"):
         rules.append("jangan menyentuh berkas database tracker langsung; "

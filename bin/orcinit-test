@@ -30,7 +30,7 @@ ORCINIT="$REPO_DIR/bin/orcinit"
 TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=28
+TOTAL_TESTS=30
 PASSED=0
 FAILED=0
 
@@ -478,6 +478,53 @@ test_28() { # pane sudah Orc: blok AGENTS.md dan brief tetap ditulis
     cleanup
 }
 
+test_29() { # policy berubah -> blok diregenerasi, bukan "unchanged"
+    local out ret=0
+    out=$(PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
+import os, tempfile
+from orc.flow import agents_md
+root = tempfile.mkdtemp()
+first = {"authority": {"close": "orc", "allow_push": True},
+         "vcs": {"commit_by": "orc"}}
+second = {"authority": {"close": "orcflow", "allow_push": True},
+          "vcs": {"commit_by": "worker"}}
+assert agents_md.apply(root, "demo", first)[0] == "created"
+assert agents_md.apply(root, "demo", first)[0] == "unchanged"
+action, _ = agents_md.apply(root, "demo", second)
+text = open(os.path.join(root, "AGENTS.md")).read()
+assert action == "updated", action
+assert "commit oleh: worker" in text, text
+assert "penutup menurut policy: orcflow" in text, text
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 29 "policy berubah meregenerasi blok AGENTS.md (bug unchanged)" 0
+    else
+        report_tap 29 "policy berubah meregenerasi blok AGENTS.md (bug unchanged)" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_30() { # larangan close selalu ada; push mengikuti authority.allow_push
+    local out ret=0
+    out=$(PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
+from orc.flow import agents_md
+rules = agents_md.prohibitions({"authority": {"close": "orcflow", "allow_push": True},
+                                "vcs": {"commit_by": "orc", "allow_push": False}})
+assert any("penutup menurut policy: orcflow" in rule for rule in rules), rules
+assert not any(rule == "jangan push" for rule in rules), rules
+rules = agents_md.prohibitions({"authority": {"close": "orc", "allow_push": False}})
+assert any(rule == "jangan push" for rule in rules), rules
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 30 "larangan close selalu ada; push ikut authority.allow_push" 0
+    else
+        report_tap 30 "larangan close selalu ada; push ikut authority.allow_push" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -506,6 +553,8 @@ test_25
 test_26
 test_27
 test_28
+test_29
+test_30
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
