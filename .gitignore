@@ -17,3 +17,6 @@ __pycache__/
 .sbeads/*.db-wal
 .sbeads/*.db-shm
 .sbeads/auth.key
+
+# Isolated worktrees (using-git-worktrees skill): never commit their contents.
+.worktrees/
