@@ -24,6 +24,45 @@ def state_root(explicit: str = "") -> str:
     return explicit or os.environ.get("ORCMAIL_STATE_DIR") or ""
 
 
+def mailbox_root(cwd: str = "") -> str:
+    """Mailbox for a call made from ``cwd``.
+
+    Order: an explicit ORCMAIL_STATE_DIR (tests, isolated runs, orcflow child
+    processes), then the nearest `.orcflow/policy.yaml` and its paths.mailbox
+    (the project being worked on), then `<cwd>/state` when it exists. An empty
+    string means "no project mailbox here" and the caller falls back to the
+    bridge's own state directory.
+    """
+    explicit = os.environ.get("ORCMAIL_STATE_DIR", "")
+    if explicit:
+        return explicit
+    here = os.path.abspath(cwd or os.getcwd())
+    directory = here
+    while True:
+        policy = os.path.join(directory, ".orcflow", "policy.yaml")
+        if os.path.exists(policy):
+            relative = _policy_mailbox(policy)
+            return relative if os.path.isabs(relative) else os.path.join(directory, relative)
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    local = os.path.join(here, "state")
+    return local if os.path.isdir(local) else ""
+
+
+def _policy_mailbox(path: str) -> str:
+    from .flow import yamlish
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = yamlish.parse(handle.read())
+    except (OSError, ValueError):
+        return "state"
+    paths = data.get("paths") if isinstance(data, dict) else None
+    value = (paths or {}).get("mailbox") if isinstance(paths, dict) else None
+    return str(value or "state")
+
+
 def _scoped(base: str, scope: str) -> str:
     return os.path.join(base, scope) if scope else base
 

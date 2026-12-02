@@ -34,7 +34,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=68
+TOTAL_TESTS=73
 PASS=0
 FAIL=0
 
@@ -1481,6 +1481,142 @@ YAML
     fi
 }
 
+test_69() { # policy: mailbox default <project>/state, bukan state/* bridge
+    local w="$TMP/t69" out ret=0
+    mkdir -p "$w"
+    out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import os, sys
+from orc.flow import policy
+root = sys.argv[1]
+effective = policy.load(root)
+assert effective["paths"]["mailbox"] == "state", effective["paths"]
+assert policy.mailbox_root(root, effective) == os.path.join(root, "state")
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 69 "mailbox default = <project>/state" 0
+    else
+        report_tap 69 "mailbox default = <project>/state" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_70() { # policy: paths.mailbox kustom dihormati, kunci asing di paths ditolak
+    local w="$TMP/t70" out ret=0 out2 ret2=0
+    mkdir -p "$w/.orcflow"
+    printf 'paths:\n  mailbox: mail\n' >"$w/.orcflow/policy.yaml"
+    out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import os, sys
+from orc.flow import policy
+root = sys.argv[1]
+effective = policy.load(root)
+assert policy.mailbox_root(root, effective) == os.path.join(root, "mail")
+print("ok")
+PY
+) || ret=$?
+    printf 'paths:\n  bogus: mail\n' >"$w/.orcflow/policy.yaml"
+    out2=$(PYTHONPATH="$ROOT/bin/lib" python3 -m orc.flow.policy --json "$w" 2>&1) || ret2=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ] && [ "$ret2" -eq 2 ] \
+        && printf '%s' "$out2" | grep -q 'paths.bogus'; then
+        report_tap 70 "paths.mailbox kustom dihormati, kunci asing ditolak" 0
+    else
+        report_tap 70 "paths.mailbox kustom dihormati, kunci asing ditolak" 1 "exit=$ret/$ret2 out=$out / $out2"
+    fi
+}
+
+test_71() { # engine membaca report dari mailbox policy, bukan <root>/state
+    local w="$TMP/t71" out ret=0
+    mkdir -p "$w/.orcflow" "$w/mail/inbox/demo"
+    printf 'paths:\n  mailbox: mail\ntracker:\n  kind: file\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/mail/inbox/demo/report.md"
+    out=$(ORCFLOW_PLACEMENT=none PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy, workflow
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+effective = policy.load(root)
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+engine = Engine(root, "demo", effective, doc, Tracker(effective, root),
+                Transport(effective, root, "demo"), Placement(effective),
+                Vcs(effective, root), RunState(root, "demo"))
+action, payload = engine.plan_next()
+assert action == "verify", (action, payload)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 71 "engine membaca report dari mailbox policy" 0
+    else
+        report_tap 71 "engine membaca report dari mailbox policy" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_72() { # <root>/state diabaikan saat mailbox berbeda
+    local w="$TMP/t72" out ret=0
+    mkdir -p "$w/.orcflow" "$w/mail/inbox/demo" "$w/state/inbox/demo"
+    printf 'paths:\n  mailbox: mail\ntracker:\n  kind: file\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/state/inbox/demo/palsu.md"
+    out=$(ORCFLOW_PLACEMENT=none PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+effective = policy.load(root)
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+engine = Engine(root, "demo", effective, doc, Tracker(effective, root),
+                Transport(effective, root, "demo"), Placement(effective),
+                Vcs(effective, root), RunState(root, "demo"))
+assert engine._reports() == {}, engine._reports()
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 72 "report di <root>/state diabaikan saat mailbox berbeda" 0
+    else
+        report_tap 72 "report di <root>/state diabaikan saat mailbox berbeda" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_73() { # transport meneruskan ORCMAIL_STATE_DIR=<mailbox> ke subprocess
+    local w="$TMP/t73" log="$TMP/t73.log" ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'paths:\n  mailbox: mail\n' >"$w/.orcflow/policy.yaml"
+    cat >"$w/fake-orcmail" <<'SH'
+#!/bin/sh
+echo "$ORCMAIL_STATE_DIR" >> "$FAKE_LOG"
+exit 0
+SH
+    chmod +x "$w/fake-orcmail"; : >"$log"
+    FAKE_LOG="$log" ORCMAIL_BIN="$w/fake-orcmail" PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow import policy
+from orc.flow.adapters.transport import Transport
+root = sys.argv[1]
+effective = policy.load(root)
+transport = Transport(effective, root, "demo")
+transport.order("w1", "orders/b-1.md", "b-1")
+PY
+    if [ "$ret" -eq 0 ] && grep -q "$w/mail" "$log"; then
+        report_tap 73 "transport meneruskan ORCMAIL_STATE_DIR ke orcmail" 0
+    else
+        report_tap 73 "transport meneruskan ORCMAIL_STATE_DIR ke orcmail" 1 "exit=$ret log=$(cat "$log" 2>/dev/null)"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -1549,6 +1685,11 @@ test_65
 test_66
 test_67
 test_68
+test_69
+test_70
+test_71
+test_72
+test_73
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"

@@ -15,6 +15,7 @@ import shlex
 import subprocess
 from typing import Any
 
+from . import policy as policy_mod
 from .clock import Clock
 
 
@@ -45,7 +46,9 @@ class Engine:
         data = self.state.load()
         held = dict(data.get("beads") or {})
         reports = self._reports()
-        for bead in list(held):
+        # A report is evidence of work even when the run state was lost (crash,
+        # resume from a fresh file): acceptance still has to pass before close.
+        for bead in self.ordered:
             if bead in reports:
                 return "verify", {"bead": bead, "path": reports[bead]}
         pending = self._pending_gate(data)
@@ -166,7 +169,8 @@ class Engine:
 
     def _reports(self) -> dict[str, str]:
         found: dict[str, str] = {}
-        directory = os.path.join(self.root, "state", "inbox", self.scope)
+        base = policy_mod.mailbox_root(self.root, self.policy)
+        directory = os.path.join(base, "inbox", self.scope)
         if not os.path.isdir(directory):
             return found
         for name in sorted(os.listdir(directory)):

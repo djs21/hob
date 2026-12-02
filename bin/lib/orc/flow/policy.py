@@ -35,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "wait": {"kind": "auto"},
     "gates": {"phases": [], "auto": False},
     "placement": {},
+    "paths": {"mailbox": "state"},
     "budgets": {"S": "15m", "M": "60m", "L": "240m", "stall": "12m",
                 "max_extension": 2},
 }
@@ -52,7 +53,7 @@ SCHEMA: dict[str, Any] = {
     "gates": {"phases": "list", "auto": "bool"},
     "placement": "map",
     "log": "map",
-    "paths": "map",
+    "paths": {"mailbox": "str"},
     "budgets": {"S": "str", "M": "str", "L": "str", "stall": "str",
                 "max_extension": "int"},
 }
@@ -92,6 +93,16 @@ def load(root: str, allow_close: bool = False) -> dict[str, Any]:
             "--allow-close ditolak: policy authority.autonomy=false "
             "(hanya policy committed yang boleh memberi wewenang ini)")
     return effective
+
+
+def mailbox_root(root: str, policy: dict[str, Any]) -> str:
+    """Where the mailbox lives: <project>/state by default, never the bridge's.
+
+    A project is where the work happens; the bridge only carries messages. The
+    path is relative to the project root unless the policy makes it absolute.
+    """
+    relative = str((policy.get("paths") or {}).get("mailbox") or "state")
+    return relative if os.path.isabs(relative) else os.path.join(root, relative)
 
 
 def permits_autonomy(policy: dict[str, Any], requested: bool) -> bool:

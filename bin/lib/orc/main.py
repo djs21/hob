@@ -53,7 +53,7 @@ Dokumentasi: docs/commands.md, docs/protocol.md, AGENTS.md. Skrip saudara: bin/o
 
 
 def _repo_state_root() -> str:
-    return os.environ.get("ORCMAIL_STATE_DIR") or str(REPO_ROOT / "state")
+    return os.environ.get("ORCMAIL_STATE_DIR") or state.mailbox_root() or str(REPO_ROOT / "state")
 
 
 def _body(args: list[str], text: str = "", file_path: str = "") -> str:

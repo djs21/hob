@@ -11,6 +11,8 @@ import os
 import subprocess
 from typing import Any
 
+from .. import policy as policy_mod
+
 
 class TransportError(RuntimeError):
     pass
@@ -25,6 +27,7 @@ class Transport:
         if kind:
             self.kind = kind
         self.commands = dict(policy.get("transport", {}))
+        self.mailbox = policy_mod.mailbox_root(root, policy)
 
     def order(self, role: str, path: str, bead: str = "") -> str:
         if self.kind == "file":
@@ -33,7 +36,8 @@ class Transport:
             raise TransportError("transport kind=none: order tidak bisa dikirim")
         argv = [os.environ.get("ORCMAIL_BIN", "orcmail"), "order", role,
                 "--file", path]
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False,
+                              env=self._env())
         if proc.returncode not in (0, 3):
             raise TransportError(f"orcmail order exit {proc.returncode}: "
                                  f"{proc.stderr.strip()[:200]}")
@@ -47,8 +51,14 @@ class Transport:
         argv = [os.environ.get("ORCMAIL_BIN", "orcmail"), "ask", text[:60],
                 "--text", text]
         subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=False)
+                       check=False, env=self._env())
         return "orc"
+
+    def _env(self) -> dict[str, str]:
+        """One mailbox for writer and reader: the project's, not the bridge's."""
+        env = dict(os.environ)
+        env["ORCMAIL_STATE_DIR"] = self.mailbox
+        return env
 
     def _write(self, kind: str, bead: str, body: str) -> str:
         name = f"{kind}-{bead or 'run'}-{os.getpid()}.md"

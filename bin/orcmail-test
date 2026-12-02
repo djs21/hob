@@ -30,7 +30,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=33
+TOTAL_TESTS=36
 PASSED=0
 FAILED=0
 
@@ -847,6 +847,66 @@ test_33() { # migrasi board pane-keyed -> agent-keyed
 }
 
 # Run all tests
+test_34() { # mailbox_root: ORCMAIL_STATE_DIR menang atas policy
+    local out ret=0
+    out=$(env -u ORCMAIL_STATE_DIR ORCMAIL_STATE_DIR=/tmp/explicit PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
+import tempfile, os
+from orc import state
+root = tempfile.mkdtemp()
+os.makedirs(os.path.join(root, ".orcflow"))
+open(os.path.join(root, ".orcflow", "policy.yaml"), "w").write("paths:\n  mailbox: mail\n")
+assert state.mailbox_root(root) == "/tmp/explicit", state.mailbox_root(root)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 34 "mailbox_root: env ORCMAIL_STATE_DIR menang" 0
+    else
+        report_tap 34 "mailbox_root: env ORCMAIL_STATE_DIR menang" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_35() { # mailbox_root: policy terdekat menang saat env kosong
+    local out ret=0
+    out=$(env -u ORCMAIL_STATE_DIR PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
+import tempfile, os
+from orc import state
+root = tempfile.mkdtemp()
+os.makedirs(os.path.join(root, ".orcflow"))
+open(os.path.join(root, ".orcflow", "policy.yaml"), "w").write("paths:\n  mailbox: mail\n")
+sub = os.path.join(root, "a", "b")
+os.makedirs(sub)
+assert state.mailbox_root(sub) == os.path.join(root, "mail"), state.mailbox_root(sub)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 35 "mailbox_root: policy terdekat menang dari subdir" 0
+    else
+        report_tap 35 "mailbox_root: policy terdekat menang dari subdir" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_36() { # mailbox_root: fallback <cwd>/state, kosong bila tidak ada
+    local out ret=0
+    out=$(env -u ORCMAIL_STATE_DIR PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
+import tempfile, os
+from orc import state
+with_state = tempfile.mkdtemp()
+os.makedirs(os.path.join(with_state, "state"))
+assert state.mailbox_root(with_state) == os.path.join(with_state, "state")
+without = tempfile.mkdtemp()
+assert state.mailbox_root(without) == "", state.mailbox_root(without)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 36 "mailbox_root: fallback <cwd>/state atau kosong" 0
+    else
+        report_tap 36 "mailbox_root: fallback <cwd>/state atau kosong" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -880,6 +940,9 @@ test_30
 test_31
 test_32
 test_33
+test_34
+test_35
+test_36
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
