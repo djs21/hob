@@ -46,6 +46,20 @@ class Tracker:
             return False
         return self._run_rc("show", bead) == 0
 
+    def status(self, bead: str) -> str:
+        if self.kind == "file":
+            for row in self._rows():
+                if row["id"] == bead:
+                    return str(row.get("status") or "")
+            return ""
+        if self.kind == "none":
+            return ""
+        text = self._run_rc_text("show", bead)
+        for word in ("CLOSED", "BLOCKED", "IN_PROGRESS", "OPEN"):
+            if word in text:
+                return word
+        return ""
+
     def claim(self, bead: str, agent: str) -> None:
         if self.kind == "file":
             self._set_status(bead, "IN_PROGRESS")
@@ -130,6 +144,14 @@ class Tracker:
             raise TrackerError(f"tracker.{name} exit {proc.returncode}: "
                                f"{proc.stderr.strip()[:200]}")
         return proc.stdout
+
+    def _run_rc_text(self, name: str, bead: str) -> str:
+        command = str(self.commands.get(name) or "")
+        if not command:
+            return ""
+        argv = shlex.split(command.replace("{id}", bead))
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+        return proc.stdout if proc.returncode == 0 else ""
 
     def _run_rc(self, name: str, bead: str) -> int:
         command = str(self.commands.get(name) or "")

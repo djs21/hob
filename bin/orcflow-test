@@ -11,7 +11,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=35
+TOTAL_TESTS=64
 PASS=0
 FAIL=0
 
@@ -745,6 +745,637 @@ PY
     fi
 }
 
+test_36() { # clock: durasi S/M/L dan stall diparse dari policy
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.clock import parse_seconds
+assert parse_seconds("15m") == 900
+assert parse_seconds("1h") == 3600
+assert parse_seconds("45s") == 45
+assert parse_seconds("besok") is None
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 36 "clock memparse durasi s/m/h, menolak yang lain" 0
+    else
+        report_tap 36 "clock memparse durasi s/m/h, menolak yang lain" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_37() { # clock: budget absolut mengalahkan segalanya
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.clock import Clock
+clock = Clock({"M": "60s", "stall": "10s"})
+assert clock.evaluate({"started": 0, "size": "M"}, "fp", now=100) == "budget"
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 37 "clock: budget lewat = budget, bukan extend" 0
+    else
+        report_tap 37 "clock: budget lewat = budget, bukan extend" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_38() { # clock: ada gerak setelah stall = extend, dan dihitung
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.clock import Clock
+clock = Clock({"stall": "10s", "max_extension": 2})
+entry = {"started": 0, "checked": 0, "fingerprint": "aa", "extensions": 0}
+assert clock.evaluate(entry, "bb", now=20) == "extend"
+assert entry["extensions"] == 1 and entry["fingerprint"] == "bb", entry
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 38 "clock: fingerprint berubah = extend dan tercatat" 0
+    else
+        report_tap 38 "clock: fingerprint berubah = extend dan tercatat" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_39() { # clock: tidak ada gerak = stall
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.clock import Clock
+clock = Clock({"stall": "10s"})
+entry = {"started": 0, "checked": 0, "fingerprint": "aa"}
+assert clock.evaluate(entry, "aa", now=20) == "stall"
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 39 "clock: tanpa gerak = stall" 0
+    else
+        report_tap 39 "clock: tanpa gerak = stall" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_40() { # clock: perpanjangan ada batasnya
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.clock import Clock
+clock = Clock({"stall": "10s", "max_extension": 1})
+entry = {"started": 0, "checked": 0, "fingerprint": "aa", "extensions": 1}
+assert clock.evaluate(entry, "bb", now=20) == "budget"
+assert entry["extensions"] == 1
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 40 "clock: perpanjangan berhenti di max_extension" 0
+    else
+        report_tap 40 "clock: perpanjangan berhenti di max_extension" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_41() { # engine: dispatch bead siap pertama sesuai urutan workflow
+    local w="$TMP/t41" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {"default": "w1"}, "authority": {"close": "orc"}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+engine = Engine(root, "demo", policy, doc, Tracker(policy, root),
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), RunState(root, "demo"))
+action, payload = engine.plan_next()
+assert action == "dispatch", (action, payload)
+assert payload["bead"] == "b-1" and payload["role"] == "w1", payload
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 41 "engine memilih dispatch bead siap pertama" 0
+    else
+        report_tap 41 "engine memilih dispatch bead siap pertama" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_42() { # engine: apply dispatch mengklaim dan mengirim order berisi BEAD
+    local w="$TMP/t42" out ret=0
+    mkdir -p "$w/.orcflow" "$w/orders"
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    out=$(ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {"default": "w1"}, "authority": {"close": "orc"}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+tracker = Tracker(policy, root)
+engine = Engine(root, "demo", policy, doc, tracker,
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), RunState(root, "demo"))
+result = engine.apply("dispatch", {"bead": "b-1", "role": "w1",
+                                   "order": "orders/b-1.md", "acceptance": "true",
+                                   "size": "M"})
+assert result["dispatched"] == "b-1", result
+assert tracker.status("b-1") == "IN_PROGRESS", tracker.status("b-1")
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ] && grep -rq 'BEAD: b-1' "$w/state/inbox/demo"; then
+        report_tap 42 "apply dispatch mengklaim dan mengirim order" 0
+    else
+        report_tap 42 "apply dispatch mengklaim dan mengirim order" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_43() { # engine: acceptance lulus + close=orcflow/autonomy -> tracker close
+    local w="$TMP/t43" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {}, "authority": {"close": "orcflow", "autonomy": True}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+state = RunState(root, "demo")
+data = state.load(); data["beads"] = {"b-1": {"attempt": 1, "acceptance": "true"}}
+state.save(data)
+tracker = Tracker(policy, root)
+engine = Engine(root, "demo", policy, doc, tracker,
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), state)
+result = engine.apply("verify", {"bead": "b-1"})
+assert result["closed"] is True, result
+assert tracker.status("b-1") == "CLOSED", tracker.status("b-1")
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 43 "acceptance lulus menutup bead saat policy mengizinkan" 0
+    else
+        report_tap 43 "acceptance lulus menutup bead saat policy mengizinkan" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_44() { # engine: acceptance gagal -> retry, bukan close
+    local w="$TMP/t44" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {}, "authority": {"close": "orcflow", "autonomy": True}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "false"}}}
+state = RunState(root, "demo")
+data = state.load(); data["beads"] = {"b-1": {"attempt": 1, "acceptance": "false"}}
+state.save(data)
+tracker = Tracker(policy, root)
+engine = Engine(root, "demo", policy, doc, tracker,
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), state)
+result = engine.apply("verify", {"bead": "b-1"})
+assert result["closed"] is False and result.get("retry") is True, result
+assert tracker.status("b-1") == "IN_PROGRESS", tracker.status("b-1")
+assert state.load()["beads"]["b-1"]["attempt"] == 2
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 44 "acceptance gagal: retry dan attempt naik" 0
+    else
+        report_tap 44 "acceptance gagal: retry dan attempt naik" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_45() { # engine: close=orc -> bertanya, bukan menutup sendiri
+    local w="$TMP/t45" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {}, "authority": {"close": "orc"}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+state = RunState(root, "demo")
+data = state.load(); data["beads"] = {"b-1": {"attempt": 1, "acceptance": "true"}}
+state.save(data)
+tracker = Tracker(policy, root)
+engine = Engine(root, "demo", policy, doc, tracker,
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), state)
+engine.apply("verify", {"bead": "b-1"})
+assert engine.asked, engine.asked
+assert "siap close: b-1" in engine.asked[0], engine.asked
+assert tracker.status("b-1") == "IN_PROGRESS", tracker.status("b-1")
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 45 "close=orc: engine bertanya dan tidak menutup sendiri" 0
+    else
+        report_tap 45 "close=orc: engine bertanya dan tidak menutup sendiri" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_46() { # engine: semua bead closed -> done
+    local w="$TMP/t46" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {}, "authority": {"close": "orc"}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+engine = Engine(root, "demo", policy, doc, Tracker(policy, root),
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), RunState(root, "demo"))
+action, payload = engine.plan_next()
+assert action == "done", (action, payload)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 46 "engine selesai saat semua bead CLOSED" 0
+    else
+        report_tap 46 "engine selesai saat semua bead CLOSED" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_47() { # engine: done menjalankan export tracker, tidak menyentuh git
+    local w="$TMP/t47" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+policy = {"tracker": {"kind": "file"}, "vcs": {"kind": "none"},
+          "placement": {}, "authority": {"close": "orc"}}
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "true"}}}
+engine = Engine(root, "demo", policy, doc, Tracker(policy, root),
+                Transport(policy, root, "demo"), Placement(policy),
+                Vcs(policy, root), RunState(root, "demo"))
+result = engine.apply("done", {})
+assert result["exported"] == 1, result
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 47 "done mengekspor tracker dan tidak commit" 0
+    else
+        report_tap 47 "done mengekspor tracker dan tidak commit" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_48() { # gates: approve mencatat fase, nama, catatan
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import gates
+data = gates.approve({}, "inti", "djs", "storage oke")
+assert gates.approved(data, "inti") is True
+entry = data["approvals"][0]
+assert entry["by"] == "djs" and entry["note"] == "storage oke" and entry["at"], entry
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 48 "gates approve mencatat fase, nama, dan catatan" 0
+    else
+        report_tap 48 "gates approve mencatat fase, nama, dan catatan" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_49() { # gates: revoke juga tercatat dan membatalkan approval
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import gates
+data = gates.approve({}, "inti", "djs")
+data = gates.revoke(data, "inti", "djs", "salah baca")
+assert gates.approved(data, "inti") is False
+assert [item["action"] for item in data["approvals"]] == ["approve", "revoke"]
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 49 "gates revoke tercatat dan membatalkan approval" 0
+    else
+        report_tap 49 "gates revoke tercatat dan membatalkan approval" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_50() { # gates: approval tanpa nama ditolak
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import gates
+try:
+    gates.approve({}, "inti", "")
+except gates.GateError:
+    print("refused")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "refused" ]; then
+        report_tap 50 "gates menolak approval tanpa --by" 0
+    else
+        report_tap 50 "gates menolak approval tanpa --by" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_51() { # gates: --yes hanya sah bila policy gates.auto true
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import gates
+try:
+    gates.require_yes({"gates": {"auto": False}}, True)
+    raise SystemExit("seharusnya ditolak")
+except gates.GateError:
+    pass
+gates.require_yes({"gates": {"auto": True}}, True)
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 51 "--yes ditolak kecuali policy gates.auto=true" 0
+    else
+        report_tap 51 "--yes ditolak kecuali policy gates.auto=true" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_52() { # status: ringkasan per bead dengan status tracker
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import status
+class Tracker:
+    def status(self, bead):
+        return {"b-1": "CLOSED", "b-2": "OPEN"}[bead]
+doc = {"phases": [{"id": "p1", "beads": ["b-1", "b-2"]}]}
+data = {"run": "r1", "scope": "demo", "beads": {"b-1": {"attempt": 1, "verified": True}}}
+report = status.summary(data, doc, Tracker())
+assert [row["bead"] for row in report["beads"]] == ["b-1", "b-2"], report
+assert report["beads"][0]["status"] == "CLOSED"
+assert report["beads"][1]["verified"] is False
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 52 "status merangkum bead dan statusnya" 0
+    else
+        report_tap 52 "status merangkum bead dan statusnya" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_53() { # audit: bead CLOSED tanpa record acceptance dilaporkan
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import status
+class Tracker:
+    def status(self, bead):
+        return "CLOSED"
+doc = {"phases": [{"id": "p1", "beads": ["b-1", "b-2"]}]}
+data = {"beads": {"b-1": {"verified": True}}}
+problems = status.audit(data, doc, Tracker())
+assert problems == ["b-2: CLOSED tanpa record acceptance"], problems
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 53 "audit melaporkan close tanpa record acceptance" 0
+    else
+        report_tap 53 "audit melaporkan close tanpa record acceptance" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_54() { # status render: menampilkan baris audit
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import status
+report = {"run": "r1", "scope": "demo", "approvals": 0, "beads": []}
+assert "audit: b-2" in status.render(report, ["b-2: CLOSED tanpa record acceptance"])
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 54 "status render menampilkan baris audit" 0
+    else
+        report_tap 54 "status render menampilkan baris audit" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_55() { # next: direktif dispatch satu baris
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import next as next_mod
+class Engine:
+    def plan_next(self):
+        return "dispatch", {"bead": "b-1", "role": "w1", "order": "orders/b-1.md", "acceptance": "make test"}
+line = next_mod.directive(Engine())
+assert line.startswith("NEXT bead=b-1 action=dispatch"), line
+assert "role=w1" in line and "acceptance=make test" in line, line
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 55 "next mencetak direktif dispatch" 0
+    else
+        report_tap 55 "next mencetak direktif dispatch" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_56() { # next: direktif gate menyebut perintah approve
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import next as next_mod
+class Engine:
+    def plan_next(self):
+        return "gate", {"phase": "inti"}
+line = next_mod.directive(Engine())
+assert line.startswith("NEXT phase=inti action=gate"), line
+assert "orcflow approve" in line, line
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 56 "next mencetak direktif gate" 0
+    else
+        report_tap 56 "next mencetak direktif gate" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_57() { # next --as worker: kewajiban report dengan subjek [bead]
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import next as next_mod
+class State:
+    def load(self):
+        return {"beads": {"b-1": {"role": "w1"}}}
+class Engine:
+    state = State()
+line = next_mod.directive(Engine(), as_worker=True)
+assert line.startswith("NEXT bead=b-1 action=work"), line
+assert 'report="[b-1]' in line, line
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 57 "next --as worker menyebut subjek report berisi bead" 0
+    else
+        report_tap 57 "next --as worker menyebut subjek report berisi bead" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_58() { # next: done satu baris
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow import next as next_mod
+class Engine:
+    def plan_next(self):
+        return "done", {}
+assert next_mod.directive(Engine()) == "NEXT action=done"
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 58 "next mencetak direktif done" 0
+    else
+        report_tap 58 "next mencetak direktif done" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_59() { # tools: manifest menandai orcflow dan orcmail wajib
+    local out
+    out=$(python3 -m orc.flow.tools --json)
+    if printf '%s' "$out" | python3 -c 'import json,sys;d={t["name"]:t for t in json.load(sys.stdin)};assert d["orcflow"]["required"] and d["orcmail"]["required"] and not d["herdr"]["required"]'; then
+        report_tap 59 "tools manifest menandai tool wajib" 0
+    else
+        report_tap 59 "tools manifest menandai tool wajib" 1 "out=$out"
+    fi
+}
+
+test_60() { # doctor: SIAP saat policy, placement, tool dan blok AGENTS lengkap
+    local w="$TMP/t60" out ret=0
+    mkdir -p "$w/.orcflow"
+    cat >"$w/.orcflow/policy.yaml" <<'YAML'
+tracker:
+  kind: file
+placement:
+  default: w1
+YAML
+    cat >"$w/AGENTS.md" <<'MD'
+<!-- orcflow:begin scope=demo version=1 hash=sha256:x -->
+blok
+<!-- orcflow:end -->
+MD
+    out=$(python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ORCFLOW SIAP" ]; then
+        report_tap 60 "doctor: ORCFLOW SIAP saat semua syarat lengkap" 0
+    else
+        report_tap 60 "doctor: ORCFLOW SIAP saat semua syarat lengkap" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_61() { # doctor: tracker none = TIDAK SIAP
+    local w="$TMP/t61" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: none\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '<!-- orcflow:begin version=1 -->\n<!-- orcflow:end -->\n' >"$w/AGENTS.md"
+    out=$(python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'ORCFLOW TIDAK SIAP'; then
+        report_tap 61 "doctor menolak saat tracker kind=none" 0
+    else
+        report_tap 61 "doctor menolak saat tracker kind=none" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_62() { # doctor: blok AGENTS hilang = TIDAK SIAP
+    local w="$TMP/t62" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: file\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '# AGENTS\ntidak ada blok\n' >"$w/AGENTS.md"
+    out=$(python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'blok kontrak'; then
+        report_tap 62 "doctor menolak saat blok AGENTS.md hilang" 0
+    else
+        report_tap 62 "doctor menolak saat blok AGENTS.md hilang" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_63() { # doctor: blok versi lama = TIDAK SIAP
+    local w="$TMP/t63" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: file\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '<!-- orcflow:begin version=0 -->\n<!-- orcflow:end -->\n' >"$w/AGENTS.md"
+    out=$(python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'lebih tua'; then
+        report_tap 63 "doctor menolak blok AGENTS.md versi lama" 0
+    else
+        report_tap 63 "doctor menolak blok AGENTS.md versi lama" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_64() { # doctor: placement kosong = TIDAK SIAP
+    local w="$TMP/t64" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: file\nplacement: {}\n' >"$w/.orcflow/policy.yaml"
+    printf '<!-- orcflow:begin version=1 -->\n<!-- orcflow:end -->\n' >"$w/AGENTS.md"
+    out=$(python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'placement'; then
+        report_tap 64 "doctor menolak saat placement kosong" 0
+    else
+        report_tap 64 "doctor menolak saat placement kosong" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -780,6 +1411,35 @@ test_32
 test_33
 test_34
 test_35
+test_36
+test_37
+test_38
+test_39
+test_40
+test_41
+test_42
+test_43
+test_44
+test_45
+test_46
+test_47
+test_48
+test_49
+test_50
+test_51
+test_52
+test_53
+test_54
+test_55
+test_56
+test_57
+test_58
+test_59
+test_60
+test_61
+test_62
+test_63
+test_64
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"
