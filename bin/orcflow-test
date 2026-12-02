@@ -11,7 +11,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=25
+TOTAL_TESTS=35
 PASS=0
 FAIL=0
 
@@ -554,6 +554,197 @@ PY
     fi
 }
 
+test_26() { # placement: capability -> role dari policy, kosong bila tak dipetakan
+    local out ret=0
+    out=$(ORCFLOW_PLACEMENT=none python3 - <<'PY'
+from orc.flow.adapters.placement import Placement
+placement = Placement({"placement": {"python": "w1"}})
+assert placement.pick("python") == "w1", placement.pick("python")
+assert placement.pick("tidak-ada") == ""
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 26 "placement memetakan capability ke role policy" 0
+    else
+        report_tap 26 "placement memetakan capability ke role policy" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_27() { # placement alive: role mati tidak dipilih
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.adapters.placement import Placement
+class Client:
+    def agent_get(self, role):
+        return None if role == "dead" else {"name": role}
+placement = Placement({"placement": {"python": "dead", "review": "alive"}}, Client())
+assert placement.pick("python") == ""
+assert placement.pick("review") == "alive"
+assert placement.alive("alive") is True
+assert placement.alive("dead") is False
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 27 "placement tidak memilih role yang sudah mati" 0
+    else
+        report_tap 27 "placement tidak memilih role yang sudah mati" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_28() { # placement none: tidak butuh herdr, role dianggap hidup
+    local out ret=0
+    out=$(ORCFLOW_PLACEMENT=none python3 - <<'PY'
+from orc.flow.adapters.placement import Placement
+placement = Placement({"placement": {"python": "w1"}})
+assert placement.pick("python") == "w1"
+assert placement.alive("w1") is True
+assert placement.alive("") is False
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 28 "placement none menganggap role hidup tanpa herdr" 0
+    else
+        report_tap 28 "placement none menganggap role hidup tanpa herdr" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_29() { # vcs: sidik jari stabil saat tidak ada perubahan
+    local w="$TMP/t29" ret=0
+    mkdir -p "$w"; git -C "$w" init -q; git -C "$w" config user.email t@t; git -C "$w" config user.name t
+    printf 'a\n' >"$w/a.txt"; git -C "$w" add .; git -C "$w" commit -qm init
+    python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.adapters.vcs import Vcs
+vcs = Vcs({"vcs": {"kind": "git"}}, sys.argv[1])
+first, second = vcs.fingerprint(), vcs.fingerprint()
+assert first and first == second, (first, second)
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 29 "vcs fingerprint stabil tanpa perubahan" 0
+    else
+        report_tap 29 "vcs fingerprint stabil tanpa perubahan" 1 "exit=$ret"
+    fi
+}
+
+test_30() { # vcs: sidik jari berubah saat worker menyentuh berkas
+    local w="$TMP/t30" ret=0
+    mkdir -p "$w"; git -C "$w" init -q; git -C "$w" config user.email t@t; git -C "$w" config user.name t
+    printf 'a\n' >"$w/a.txt"; git -C "$w" add .; git -C "$w" commit -qm init
+    python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.adapters.vcs import Vcs
+vcs = Vcs({"vcs": {"kind": "git"}}, sys.argv[1])
+before = vcs.fingerprint()
+open(sys.argv[1] + "/a.txt", "a").write("b\n")
+after = vcs.fingerprint()
+assert before != after, (before, after)
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 30 "vcs fingerprint berubah saat ada gerak" 0
+    else
+        report_tap 30 "vcs fingerprint berubah saat ada gerak" 1 "exit=$ret"
+    fi
+}
+
+test_31() { # vcs none: kosong, tidak menjalankan git
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.adapters.vcs import Vcs
+vcs = Vcs({"vcs": {"kind": "none"}}, "/tidak/ada")
+assert vcs.fingerprint() == ""
+assert vcs.worktree_ensure("b", "/x") == ""
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 31 "vcs none: fingerprint kosong tanpa git" 0
+    else
+        report_tap 31 "vcs none: fingerprint kosong tanpa git" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_32() { # state: tulis atomik (tanpa .tmp tertinggal) dan bisa dimuat lagi
+    local w="$TMP/t32" ret=0
+    mkdir -p "$w"
+    python3 - "$w" <<'PY' || ret=$?
+import os, sys
+from orc.flow.state import RunState
+state = RunState(sys.argv[1], "demo")
+data = state.load()
+data["beads"] = {"b-1": {"role": "w1", "attempt": 1}}
+state.save(data)
+assert not os.path.exists(state.path + ".tmp")
+assert RunState(sys.argv[1], "demo").load()["beads"]["b-1"]["attempt"] == 1
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 32 "state ditulis atomik dan bisa dimuat ulang" 0
+    else
+        report_tap 32 "state ditulis atomik dan bisa dimuat ulang" 1 "exit=$ret"
+    fi
+}
+
+test_33() { # state lock: satu orkestrator per scope
+    local w="$TMP/t33" ret=0
+    mkdir -p "$w"
+    python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.state import RunState
+first, second = RunState(sys.argv[1], "demo"), RunState(sys.argv[1], "demo")
+assert first.lock() is True
+assert second.lock() is False
+first.unlock()
+assert second.lock() is True
+second.unlock()
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 33 "state lock menolak orkestrator kedua" 0
+    else
+        report_tap 33 "state lock menolak orkestrator kedua" 1 "exit=$ret"
+    fi
+}
+
+test_34() { # resume: buang pemegang mati dan bead yang sudah dijawab
+    local ret=0
+    python3 - <<'PY' || ret=$?
+from orc.flow.state import RunState
+state = RunState("/tmp", "demo")
+data = {"beads": {"b-1": {"role": "w1", "attempt": 1},
+                  "b-2": {"role": "dead", "attempt": 2},
+                  "b-3": {"role": "w1", "attempt": 1}}}
+data = state.reconcile(data, claimed=["b-1", "b-2", "b-4"], reported=["b-3"],
+                       alive=lambda role: role != "dead")
+assert "b-3" not in data["beads"], data["beads"]
+assert set(data["beads"]) == {"b-1", "b-2", "b-4"}, data["beads"]
+assert data["beads"]["b-1"]["attempt"] == 1
+assert data["beads"]["b-2"]["attempt"] == 2
+assert data["beads"]["b-2"]["role"] == ""
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 34 "resume melepas pemegang mati (attempt tetap) dan membuang bead terjawab" 0
+    else
+        report_tap 34 "resume melepas pemegang mati (attempt tetap) dan membuang bead terjawab" 1 "exit=$ret"
+    fi
+}
+
+test_35() { # resume: attempt yang selamat tidak di-reset
+    local ret=0
+    python3 - <<'PY' || ret=$?
+from orc.flow.state import RunState
+state = RunState("/tmp", "demo")
+data = {"beads": {"b-1": {"role": "", "attempt": 2}}}
+data = state.reconcile(data, claimed=["b-1"], reported=[], alive=lambda role: True)
+assert data["beads"]["b-1"]["attempt"] == 2, data["beads"]
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 35 "resume tidak mereset attempt bead yang masih dipegang" 0
+    else
+        report_tap 35 "resume tidak mereset attempt bead yang masih dipegang" 1 "exit=$ret"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -579,6 +770,16 @@ test_22
 test_23
 test_24
 test_25
+test_26
+test_27
+test_28
+test_29
+test_30
+test_31
+test_32
+test_33
+test_34
+test_35
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"
