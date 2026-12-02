@@ -69,15 +69,18 @@ def emit_sink(path: str) -> None:
 
 
 def post(client: Any, root: str, kind: str, scope: str, subject: str, body: str,
-         from_pane: str = "", no_notify: bool = False) -> int:
+         from_pane: str = "", no_notify: bool = False, bead: str = "") -> int:
     """Write a report/decision and wake the Orc with one pointer line."""
     if not subject:
         raise BridgeError(f"orcmail {kind}: subjek wajib diisi", USAGE)
     sender = from_pane or whoami(client)
     info = client.agent_get(sender) or {}
     from_name = str(info.get("name") or info.get("label") or "-")
+    extra = {"from_agent": from_name}
+    if bead:
+        extra["bead"] = bead
     path = state.write_message(root, "inbox", scope, sender, from_name,
-                               subject, body, extra={"from_agent": from_name})
+                               subject, body, extra=extra)
     emit_sink(path)
     if no_notify:
         print(path)

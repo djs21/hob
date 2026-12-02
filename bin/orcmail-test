@@ -30,7 +30,7 @@ TEST_TMP="$(mktemp -d /tmp/orcmail-test.XXXXXX)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 export ORCMAIL_STATE_DIR="$TEST_TMP/state"
 
-TOTAL_TESTS=36
+TOTAL_TESTS=37
 PASSED=0
 FAILED=0
 
@@ -907,6 +907,34 @@ PY
     fi
 }
 
+test_37() { # report --bead menulis front matter bead:
+    local out ret=0
+    out=$(env -u ORCMAIL_STATE_DIR PYTHONPATH="$REPO_DIR/bin/lib" HERDR_PANE_ID=tp:test python3 - <<'PY'
+import tempfile
+from orc import mail
+class Client:
+    def agent_get(self, target):
+        return {"name": "tester"}
+    def agent_prompt(self, target, text):
+        return {}
+import glob, os
+root = tempfile.mkdtemp()
+mail.post(Client(), root, "report", "demo", "[b-1] selesai", "isi",
+          no_notify=True, bead="b-1")
+files = glob.glob(os.path.join(root, "inbox", "demo", "*.md"))
+assert len(files) == 1, files
+text = open(files[0]).read()
+assert "bead: b-1" in text, text
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$(printf '%s' "$out" | tail -1)" = "ok" ]; then
+        report_tap 37 "report --bead menulis front matter bead:" 0
+    else
+        report_tap 37 "report --bead menulis front matter bead:" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -943,6 +971,7 @@ test_33
 test_34
 test_35
 test_36
+test_37
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"

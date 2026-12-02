@@ -34,7 +34,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=73
+TOTAL_TESTS=79
 PASS=0
 FAIL=0
 
@@ -1617,6 +1617,187 @@ PY
     fi
 }
 
+test_74() { # report front matter bead: dikenali
+    local w="$TMP/t74" out ret=0
+    mkdir -p "$w/state/inbox/demo"
+    cat >"$w/state/inbox/demo/r1.md" <<'MD'
+---
+from_pane: w1
+subject: [b-1] selesai
+bead: b-1
+---
+isi
+MD
+    out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.engine import Engine
+root = sys.argv[1]
+effective = policy.load(root)
+engine = Engine(root, "demo", effective, {"phases": [], "steps": {}}, None, None,
+                None, None, None)
+assert set(engine._reports()) == {"b-1"}, engine._reports()
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 74 "report dengan front matter bead: dikenali" 0
+    else
+        report_tap 74 "report dengan front matter bead: dikenali" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_75() { # report dengan [id] di subjek saja dikenali
+    local w="$TMP/t75" out ret=0
+    mkdir -p "$w/state/inbox/demo"
+    printf -- '---\nsubject: [b-2] selesai\n---\nisi\n' >"$w/state/inbox/demo/r2.md"
+    out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.engine import Engine
+root = sys.argv[1]
+engine = Engine(root, "demo", policy.load(root), {"phases": [], "steps": {}},
+                None, None, None, None, None)
+assert set(engine._reports()) == {"b-2"}, engine._reports()
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 75 "report dengan [id] di subjek dikenali" 0
+    else
+        report_tap 75 "report dengan [id] di subjek dikenali" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_76() { # report tanpa id diabaikan, bukan crash
+    local w="$TMP/t76" out ret=0
+    mkdir -p "$w/state/inbox/demo"
+    printf -- '---\nsubject: tanpa id\n---\nisi tanpa penanda\n' >"$w/state/inbox/demo/r3.md"
+    out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.engine import Engine
+root = sys.argv[1]
+engine = Engine(root, "demo", policy.load(root), {"phases": [], "steps": {}},
+                None, None, None, None, None)
+assert engine._reports() == {}, engine._reports()
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 76 "report tanpa id diabaikan" 0
+    else
+        report_tap 76 "report tanpa id diabaikan" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_77() { # acceptance berjalan di worktree bead
+    local w="$TMP/t77" out ret=0
+    mkdir -p "$w/.orcflow" "$w/state/inbox" "$w/wt" "$w/test"
+    printf 'authority:\n  close: orcflow\n  autonomy: true\ntracker:\n  kind: file\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf '#!/bin/sh\npwd > "$(dirname "$0")/marker"\n' >"$w/wt/accept.sh"
+    chmod +x "$w/wt/accept.sh"
+    out=$(ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+effective = policy.load(root)
+doc = {"phases": [{"id": "p1", "beads": ["b-1"]}],
+       "steps": {"b-1": {"order": "orders/b-1.md", "acceptance": "accept.sh"}}}
+state = RunState(root, "demo")
+data = state.load()
+data["beads"] = {"b-1": {"attempt": 1, "acceptance": "accept.sh",
+                         "worktree": root + "/wt"}}
+state.save(data)
+engine = Engine(root, "demo", effective, doc, Tracker(effective, root),
+                Transport(effective, root, "demo"), Placement(effective),
+                Vcs(effective, root), state)
+result = engine.apply("verify", {"bead": "b-1"})
+assert result["closed"] is True, result
+marker = open(root + "/wt/marker").read().strip()
+assert marker == root + "/wt", marker
+assert not __import__("os").path.exists(root + "/marker")
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 77 "acceptance berjalan dengan cwd worktree bead" 0
+    else
+        report_tap 77 "acceptance berjalan dengan cwd worktree bead" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_78() { # verify.global gagal -> done gagal dan tidak export
+    local w="$TMP/t78" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: file\nverify:\n  global: "false"\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(ORCFLOW_PLACEMENT=none PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+effective = policy.load(root)
+engine = Engine(root, "demo", effective, {"phases": [], "steps": {}},
+                Tracker(effective, root), Transport(effective, root, "demo"),
+                Placement(effective), Vcs(effective, root), RunState(root, "demo"))
+result = engine.apply("done", {})
+assert result["done"] is False and result["failed"] is True, result
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 78 "verify.global gagal: done gagal, tidak export" 0
+    else
+        report_tap 78 "verify.global gagal: done gagal, tidak export" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_79() { # verify.global berjalan di checkout utama, bukan worktree
+    local w="$TMP/t79" out ret=0
+    mkdir -p "$w/.orcflow" "$w/wt"
+    printf 'tracker:\n  kind: file\nverify:\n  global: "sh accept.sh"\n' >"$w/.orcflow/policy.yaml"
+    printf '#!/bin/sh\npwd > "$(dirname "$0")/marker"\n' >"$w/accept.sh"
+    chmod +x "$w/accept.sh"
+    out=$(ORCFLOW_PLACEMENT=none PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
+import sys
+from orc.flow import policy
+from orc.flow.adapters.placement import Placement
+from orc.flow.adapters.tracker import Tracker
+from orc.flow.adapters.transport import Transport
+from orc.flow.adapters.vcs import Vcs
+from orc.flow.engine import Engine
+from orc.flow.state import RunState
+root = sys.argv[1]
+effective = policy.load(root)
+engine = Engine(root, "demo", effective, {"phases": [], "steps": {}},
+                Tracker(effective, root), Transport(effective, root, "demo"),
+                Placement(effective), Vcs(effective, root), RunState(root, "demo"))
+result = engine.apply("done", {})
+assert result["done"] is True, result
+assert open(root + "/marker").read().strip() == root
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 79 "verify.global berjalan di checkout utama" 0
+    else
+        report_tap 79 "verify.global berjalan di checkout utama" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -1690,6 +1871,12 @@ test_70
 test_71
 test_72
 test_73
+test_74
+test_75
+test_76
+test_77
+test_78
+test_79
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"

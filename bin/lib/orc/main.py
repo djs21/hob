@@ -24,7 +24,7 @@ Pemakaian:
 Subperintah:
   whoami                        Cetak identitas pane (HERDR_PANE_ID tervalidasi).
   orc [--explain]               Cetak target Orc yang di-resolve (ORC_PANE -> orc-<scope> -> 'orc' -> pi tunggal).
-  report <subjek> [--file F|--text T|stdin] [--no-notify] [--from PANE]
+  report <subjek> [--file F|--text T|stdin] [--no-notify] [--from PANE] [--bead ID]
                                 Tulis laporan ke state/inbox/<scope>/ lalu kirim satu baris MAIL ke Orc.
   ask <subjek> [--file F|--text T] [--no-notify] [--from PANE]
                                 Sama seperti report, dengan kind "decision".
@@ -119,10 +119,12 @@ def main(argv: list[str]) -> int:
             file_path, rest = _take(rest, "--file")
             no_notify, rest = _flag(rest, "--no-notify")
             from_pane, rest = _take(rest, "--from")
+            bead, rest = _take(rest, "--bead")
             kind = "report" if command == "report" else "decision"
             return mail.post(client, root, kind, scope, subject,
                              _body(rest, text, file_path),
-                             from_pane=from_pane, no_notify=no_notify)
+                             from_pane=from_pane, no_notify=no_notify,
+                             bead=bead)
         if command == "order":
             target = rest[0] if rest and not rest[0].startswith("-") else ""
             rest = rest[1:] if target else rest

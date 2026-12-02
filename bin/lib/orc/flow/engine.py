@@ -11,12 +11,15 @@ tracker is exported at the end; git is never touched.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from typing import Any
 
 from . import policy as policy_mod
 from .clock import Clock
+
+BEAD_IN_SUBJECT = re.compile(r"\[([A-Za-z0-9._:-]{1,64})\]")
 
 
 class Engine:
@@ -85,6 +88,7 @@ class Engine:
             self.transport.order(payload["role"], payload["order"], bead)
             entry = beads.setdefault(bead, {"attempt": 0, "role": ""})
             entry.update({"role": payload["role"], "started": time.time(),
+                          "worktree": str(payload.get("worktree") or ""),
                           "checked": time.time(), "extensions": 0,
                           "size": payload.get("size") or "M",
                           "fingerprint": self.vcs.fingerprint(),
@@ -98,7 +102,8 @@ class Engine:
             bead = payload["bead"]
             entry = dict(beads.get(bead) or {})
             acceptance = str(entry.get("acceptance") or "")
-            verdict = self._run_acceptance(acceptance)
+            verdict = self._run_acceptance(acceptance,
+                                           str(entry.get("worktree") or ""))
             if verdict == 0:
                 entry["verified"] = True
                 beads[bead] = entry
@@ -120,6 +125,13 @@ class Engine:
             self.state.save(data)
             return {"verified": bead, "closed": False, "retry": True}
         if action == "done":
+            verify = str((self.policy.get("verify") or {}).get("global") or "")
+            if verify:
+                code = self._run_acceptance(verify)
+                if code != 0:
+                    # The global gate runs in the main checkout, after merges, and
+                    # a red tree means the run is not done, whatever the tracker says.
+                    return {"done": False, "failed": True, "verify": code}
             return {"done": True, "exported": self.tracker.export()}
         if action in ("blocked", "gate"):
             self._ask(f"{action.upper()}: {payload}")
@@ -148,14 +160,15 @@ class Engine:
         except Exception:  # noqa: BLE001 - a failed ask must not stop the loop
             pass
 
-    def _run_acceptance(self, acceptance: str) -> int:
+    def _run_acceptance(self, acceptance: str, cwd: str = "") -> int:
         if not acceptance:
             return 1
+        where = cwd or self.root
         argv = shlex.split(acceptance)
-        if len(argv) == 1 and os.path.exists(os.path.join(self.root, argv[0])):
-            argv = ["sh", os.path.join(self.root, argv[0])]
+        if len(argv) == 1 and os.path.exists(os.path.join(where, argv[0])):
+            argv = ["sh", os.path.join(where, argv[0])]
         try:
-            return subprocess.run(argv, cwd=self.root, stdout=subprocess.DEVNULL,
+            return subprocess.run(argv, cwd=where, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, check=False,
                                   timeout=600).returncode
         except (OSError, subprocess.SubprocessError):
@@ -182,10 +195,9 @@ class Engine:
                     text = handle.read()
             except OSError:
                 continue
-            for line in text.splitlines():
-                if line.startswith("BEAD:"):
-                    found[line.split(":", 1)[1].strip()] = path
-                    break
+            bead = _bead_of(text)
+            if bead:
+                found[bead] = path
         return found
 
     def _pending_gate(self, data: dict[str, Any]) -> str:
@@ -199,3 +211,36 @@ class Engine:
             if gated and phase_id not in approved:
                 return phase_id
         return ""
+
+
+def _bead_of(text: str) -> str:
+    """The bead id a report carries, in any of the three accepted shapes.
+
+    Workers write `bead:` in the front matter (orcmail report --bead), `BEAD:` as
+    the first body line, or `[id]` at the start of the subject. The machine should
+    be tolerant here: forcing every order template to use one spelling is a
+    documentation problem, not a correctness guarantee.
+    """
+    front = ""
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            front = text[3:end]
+    if front:
+        fields: dict[str, str] = {}
+        for line in front.splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                fields[key.strip()] = value.strip()
+        if fields.get("bead"):
+            return fields["bead"]
+        match = BEAD_IN_SUBJECT.search(fields.get("subject", ""))
+        if match:
+            return match.group(1)
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("BEAD:"):
+            return stripped.split(":", 1)[1].strip()
+        if stripped.startswith("[") and stripped.endswith("]") and "" not in stripped:
+            return stripped[1:-1]
+    return ""
