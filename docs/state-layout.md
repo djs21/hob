@@ -17,6 +17,14 @@ Documents the on-disk directory structure for `state/` (mailbox & board) and `.o
 - **Legacy fallback**: `kind_dirs` and `board_dirs` search the scoped directory first, then fall back to the flat `state/<kind>/` directory so older mail is never lost.
 - **Git tracking**: Only `state/*/.gitkeep` is tracked; all runtime files under `state/**` are gitignored.
 
+## This repository: state/ is a frozen archive
+
+`state/` predates the `.agents/mailbox` default and is kept **read-only**: 35 old
+messages stay there, no new mail is written into it. New mail goes to
+`.agents/mailbox/`, which is gitignored. Do not "fix" the old directory by hand;
+if someone needs those messages, read them with
+`ORCMAIL_STATE_DIR=state bin/orcmail inbox`.
+
 ## Directory Map
 
 | Path | Default / Scope | Tracked in Git |
