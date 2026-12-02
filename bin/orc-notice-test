@@ -25,7 +25,7 @@ USAGE
     exit 0
 fi
 
-TOTAL=6
+TOTAL=7
 PASSED=0
 FAILED=0
 ok() { echo "ok $1 - $2"; PASSED=$((PASSED+1)); }
@@ -118,6 +118,23 @@ if [ $ret -eq 0 ] && echo "$out" | grep -q 'Pemakaian' && echo "$out" | grep -qi
     ok 6 "--help mencetak pemakaian dan exit code, exit 0"
 else
     not_ok 6 "--help mencetak pemakaian dan exit code, exit 0" "exit=$ret"
+fi
+
+# 7. dua pane pi, satu bernama orc-<scope>: resolusi tidak ambigu
+cat > "$TMP/f7" <<'FIX'
+        wG:p1) echo '{"result":{"agent":{"pane_id":"wG:p1","agent":"pi","name":"orc-demo"}}}'; exit 0 ;;
+        wG:p2) echo '{"result":{"agent":{"pane_id":"wG:p2","agent":"pi"}}}'; exit 0 ;;
+FIX
+H7="$(stub "$TMP/f7")"
+cat > "$TMP/p7" <<'FIX'
+{"result":{"panes":[{"pane_id":"wG:p1","agent":"pi"},{"pane_id":"wG:p2","agent":"pi"}]}}
+FIX
+out="$(PANE_FIXTURE_FILE="$TMP/p7" HERDR_STATUS_CMD='echo working' HERDR_BIN_PATH="$H7" \
+    HERDR_PANE_ID=wG:p2D "$NOTICE" blocked "uji" 2>&1)"; ret=$?
+if [ $ret -eq 0 ]; then
+    ok 7 "dua pane pi: yang bernama orc-* dipilih, tidak ambigu"
+else
+    not_ok 7 "dua pane pi: yang bernama orc-* dipilih, tidak ambigu" "exit=$ret out=$out"
 fi
 
 echo "# tests $TOTAL"

@@ -63,6 +63,19 @@ def resolve_orc(client, scope: str) -> str:
     if named is not None and str(named.get("agent") or "") == "pi":
         return "orc"
     panes = client.pane_list()
+    # A pane whose agent name starts with "orc-" IS an Orc by definition; when
+    # there is exactly one, two idle pi panes must not make resolution ambiguous.
+    orcs: list[tuple[str, str]] = []
+    for pane in panes:
+        if str(pane.get("agent") or "") != "pi":
+            continue
+        pane_id = str(pane.get("pane_id") or "")
+        info = client.agent_get(pane_id) or {}
+        name = str(info.get("name") or "")
+        if name.startswith("orc-"):
+            orcs.append((pane_id, name))
+    if len(orcs) == 1:
+        return orcs[0][0]
     candidates = [str(p.get("pane_id")) for p in panes
                   if str(p.get("agent") or "") == "pi"]
     if not candidates:
@@ -75,7 +88,7 @@ def resolve_orc(client, scope: str) -> str:
             for p in panes if str(p.get("agent") or "") == "pi")
         raise BridgeError(
             f"orc-notice: ambiguous — {len(candidates)} pi panes found:\n{detail}\n"
-            "set ORC_PANE=<pane id> to disambiguate; refusing to guess the Orc", USAGE)
+            "set ORC_PANE=<pane id> or stop the extra Orc; refusing to guess", USAGE)
     return candidates[0]
 
 
