@@ -221,6 +221,39 @@ Scope tiap surat diambil dari `from_pane` (inbox/archive) atau `to` (outbox) →
 workspace → label → slug, dengan fallback `legacy`. `cwd` sengaja **tidak**
 dipakai: satu pane bisa menjalankan perintah di project lain.
 
+## 2c. Orkestrasi: `orcflow`
+
+`orcmail` memindahkan surat dan `orcinit` membuat peran; `orcflow` yang
+menjalankan **workflow sampai selesai**: pilih bead siap → kirim order → tunggu
+laporan → jalankan acceptance → tutup atau tanya Orc → lanjut. Ia tidak pernah
+commit/push dan tidak menebak wewenang: semuanya dari policy per repo.
+
+```bash
+orcflow init --detect        # tulis .orcflow/policy.yaml (deteksi, tidak menimpa)
+orcflow plan --scope kalender        # validasi workflow sebelum agen dibangunkan
+orcflow next                         # SATU direktif untuk agen (jangan menebak)
+orcflow run --scope kalender         # loop sampai semua bead CLOSED + verify hijau
+orcflow status --audit               # ringkasan + close tanpa record acceptance
+orcflow approve inti --by djs --note "storage oke"
+orcflow doctor                       # ORCFLOW SIAP / ORCFLOW TIDAK SIAP: <alasan>
+```
+
+Berkas yang dibaca:
+
+- `.orcflow/policy.yaml` (committed): tracker, vcs, wewenang close/commit/push,
+gerbang, budget, placement. Tanpa berkas ini: **deny-all**.
+- `.orcflow/local.yaml` (gitignored): hanya `placement/wait/log/paths`; tidak bisa
+menaikkan wewenang.
+- `workflow/<scope>.yaml`: fase, bead, order template, acceptance, size.
+- `.orcflow/run-<scope>.json`: attempt, deadline, pemegang, approval.
+
+Prinsip yang ditegakkan tes: `plan` menolak bead ganda, siklus, acceptance/order
+hilang, kunci asing, bead tak dikenal tracker; `run` memakai dua jam (stall
+berbasis sidik jari git + budget absolut) sehingga bead yang salah potong
+kembali ke Orc untuk dipecah, bukan di-retry; `resume` merekonsiliasi tracker,
+inbox, dan liveness lewat id bead; `orcinit` menulis blok kontrak di `AGENTS.md`
+dan brief yang dimulai dengan `orcflow doctor && orcmail doctor`.
+
 ## 3. Papan Order (`orcmail board`)
 
 Papan order adalah fitur pencatatan lokal untuk melacak order aktif di setiap pane tanpa membutuhkan daemon tambahan.

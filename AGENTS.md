@@ -89,6 +89,15 @@ bin/orcinit orc pi
 bin/orcinit agent codex --name reviewer --brief
 bin/orcinit agent pig                          # wrapper pig-herdr (HERDR_AGENT=pi)
 bin/orcinit agent codex --name agent1 --worktree feat-x   # scope tetap proyek
+
+# Orkestrasi workflow (policy per repo; tanpa policy = deny-all)
+bin/orcflow init --detect                # tulis .orcflow/policy.yaml dari fakta repo
+bin/orcflow plan --scope <scope>         # validasi workflow sebelum agen dibangunkan
+bin/orcflow next                         # SATU direktif untuk agen; worker: --as worker
+bin/orcflow run --scope <scope>          # jalankan sampai semua bead CLOSED + verify hijau
+bin/orcflow status --audit               # ringkasan + close tanpa record acceptance
+bin/orcflow approve <fase> --by <nama>   # gerbang fase, append-only
+bin/orcflow doctor                       # ORCFLOW SIAP / ORCFLOW TIDAK SIAP: <alasan>
 bin/orcinit orc pi firesoc --dry-run
 
 # Alamat berbasis nama agen (pane id tetap alias)

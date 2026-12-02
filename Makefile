@@ -84,6 +84,9 @@ test:
 	@echo "=== Running bin/orc-notice-test ==="
 	@bin/orc-notice-test
 	@echo ""
+	@echo "=== Running bin/orcflow-test ==="
+	@bin/orcflow-test
+	@echo ""
 	@echo "=== Running test/help-test ==="
 	@test/help-test
 	@echo ""
@@ -97,8 +100,8 @@ uninstall:
 	else \
 		echo "Notice: herdr-watch service not stopped (pass CONFIRM=1 to stop and disable running service)"; \
 	fi
-	@for name in orcmail orcinit orc-notice herdr-watch \
-	             orcmail-test orcinit-test orc-notice-test; do \
+	@for name in orcmail orcinit orc-notice orcflow herdr-watch \
+	             orcmail-test orcinit-test orc-notice-test orcflow-test; do \
 		rm -f "$(PREFIX)/bin/$$name"; \
 	done
 	rm -f $(SYSTEMD_USER_DIR)/herdr-watch.service

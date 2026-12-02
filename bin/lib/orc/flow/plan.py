@@ -83,8 +83,7 @@ def main(argv: list[str]) -> int:
         root = arg
         index += 1
     if not root:
-        print("plan: butuh <root>", file=sys.stderr)
-        return EXIT_REJECTED
+        root = os.getcwd()
     if not scope:
         scope = os.path.basename(os.path.abspath(root))
         try:

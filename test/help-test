@@ -28,6 +28,8 @@ SCRIPTS=(
     bin/orcmail-test
     bin/orcinit-test
     bin/herdr-watch
+    bin/orcflow
+    bin/orcflow-test
     bin/install.sh
 )
 

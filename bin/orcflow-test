@@ -6,12 +6,35 @@
 # (PYTHONPATH=bin/lib) until bin/orcflow is wired in a later bead.
 set -u
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    cat <<'USAGE'
+orcflow-test — TAP suite for bin/orcflow and bin/lib/orc/flow (offline).
+
+Usage: bin/orcflow-test [-h|--help]
+
+Runs 68 checks over policy, workflow validation, adapters, engine, clocks,
+gates, status, next/tools, doctor and the CLI. No Herdr, sbeads, git or network
+is needed; adapters are exercised through fixtures and temporary directories.
+
+Contoh:
+  Contoh: bin/orcflow-test          # jalankan suite
+           bin/orcflow-test --help  # halaman ini
+
+Exit code:
+  0 semua check lulus
+  1 ada check gagal (TAP 'not ok')
+
+Documentation: README.md, AGENTS.md, docs/superpowers/plans/2026-12-01-orcflow.md.
+USAGE
+    exit 0
+fi
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=64
+TOTAL_TESTS=68
 PASS=0
 FAIL=0
 
@@ -1376,6 +1399,88 @@ test_64() { # doctor: placement kosong = TIDAK SIAP
     fi
 }
 
+test_65() { # CLI: --help menyebut subperintah inti
+    local out ret=0
+    out=$("$ROOT/bin/orcflow" --help 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && printf '%s' "$out" | grep -q 'next' \
+        && printf '%s' "$out" | grep -q 'doctor' \
+        && printf '%s' "$out" | grep -q 'approve'; then
+        report_tap 65 "orcflow --help menyebut next/doctor/approve" 0
+    else
+        report_tap 65 "orcflow --help menyebut next/doctor/approve" 1 "exit=$ret"
+    fi
+}
+
+test_66() { # CLI: init --detect menulis policy tanpa menimpa
+    local w="$TMP/t66" out ret=0 out2 ret2=0
+    mkdir -p "$w"; git -C "$w" init -q
+    out=$(cd "$w" && "$ROOT/bin/orcflow" init --detect 2>&1) || ret=$?
+    out2=$(cd "$w" && "$ROOT/bin/orcflow" init --detect 2>&1) || ret2=$?
+    if [ "$ret" -eq 0 ] && [ -f "$w/.orcflow/policy.yaml" ] \
+        && grep -q 'kind: file' "$w/.orcflow/policy.yaml" \
+        && [ "$ret2" -eq 3 ]; then
+        report_tap 66 "init --detect menulis policy dan menolak menimpa" 0
+    else
+        report_tap 66 "init --detect menulis policy dan menolak menimpa" 1 "exit=$ret/$ret2"
+    fi
+}
+
+test_67() { # CLI: plan lewat bin/orcflow memakai workflow scope
+    local w="$TMP/t67" out ret=0
+    project "$w" <<'YAML'
+scope: demo
+phases:
+  - id: satu
+    beads: [known-1]
+steps:
+  known-1:
+    role: worker
+    order: orders/known-1.md
+    acceptance: test/acceptance
+YAML
+    out=$(cd "$w" && "$ROOT/bin/orcflow" plan --scope demo --json 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && printf '%s' "$out" | grep -q '"ok": true'; then
+        report_tap 67 "orcflow plan memvalidasi workflow scope" 0
+    else
+        report_tap 67 "orcflow plan memvalidasi workflow scope" 1 "exit=$ret out=$(printf '%s' "$out" | head -5)"
+    fi
+}
+
+test_68() { # CLI: next mencetak satu direktif dari state nyata
+    local w="$TMP/t68" out ret=0
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders" "$w/test"
+    cat >"$w/.orcflow/policy.yaml" <<'YAML'
+project: demo
+tracker:
+  kind: file
+vcs:
+  kind: none
+placement:
+  default: w1
+authority:
+  close: orc
+YAML
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    : >"$w/test/acceptance"
+    cat >"$w/workflow/demo.yaml" <<'YAML'
+phases:
+  - id: satu
+    beads: [b-1]
+steps:
+  b-1:
+    role: worker
+    order: orders/b-1.md
+    acceptance: test/acceptance
+YAML
+    out=$(cd "$w" && ORCFLOW_PLACEMENT=none "$ROOT/bin/orcflow" next 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && printf '%s' "$out" | grep -q '^NEXT bead=b-1 action=dispatch'; then
+        report_tap 68 "orcflow next mencetak direktif dispatch" 0
+    else
+        report_tap 68 "orcflow next mencetak direktif dispatch" 1 "exit=$ret out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -1440,6 +1545,10 @@ test_61
 test_62
 test_63
 test_64
+test_65
+test_66
+test_67
+test_68
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"
