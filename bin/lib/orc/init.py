@@ -216,6 +216,39 @@ def _brief_text(role: str, scope: str, agent: str, pane: str, project: str) -> s
     return brief_mod.render(role, scope, agent, pane, project, _policy(project))
 
 
+def _brief_path(scope: str, role: str) -> str:
+    return os.path.join(state.kind_dir(os.environ.get("ORCMAIL_STATE_DIR") or
+                                     str(_repo_state()), "brief", scope),
+                        f"brief-{role}.md")
+
+
+def _write_brief(scope: str, role: str, agent: str, pane: str, project: str) -> str:
+    path = _brief_path(scope, role)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(_brief_text(role, scope, agent, pane, project))
+    return path
+
+
+def _apply_agents(project: str, scope: str, no_agents: bool,
+                  force_agents: bool) -> int:
+    """Write the AGENTS.md contract block; 0 ok, 3 conflict (hand edit)."""
+    if no_agents:
+        return 0
+    from .flow import agents_md as agents_md_mod
+    try:
+        action, note = agents_md_mod.apply(project, scope, _policy(project),
+                                           force=force_agents)
+    except agents_md_mod.AgentsError as exc:
+        print(f"orcinit: {exc}", file=sys.stderr)
+        return 3
+    except OSError as exc:
+        print(f"orcinit: AGENTS.md dilewati: {exc}", file=sys.stderr)
+        return 0
+    print(f"AGENTS.md: {action}" + (f" ({note})" if note else ""))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     from . import herdr as herdr_mod
 
@@ -378,6 +411,12 @@ def main(argv: list[str]) -> int:
     if role == "orc":
         holder = _agent_pane(client, f"orc-{scope}")
         if holder and holder == target:
+            # Already the role: still make the contract discoverable, because this
+            # is the normal path after a /resume or a second orcinit.
+            _write_brief(scope, role, desired, target, project)
+            code = _apply_agents(project, scope, no_agents, force_agents)
+            if code:
+                return code
             print(f"ORCINIT SIAP: pane {target} sudah menjadi {desired} (scope {scope})")
             return 0
         if holder:
@@ -407,18 +446,9 @@ def main(argv: list[str]) -> int:
         return 0
 
     # --- AGENTS.md contract block ---------------------------------------
-    if not no_agents:
-        from .flow import agents_md as agents_md_mod
-        try:
-            action, note = agents_md_mod.apply(project, scope, _policy(project),
-                                               force=force_agents)
-        except agents_md_mod.AgentsError as exc:
-            print(f"orcinit: {exc}", file=sys.stderr)
-            return 3
-        except OSError as exc:
-            print(f"orcinit: AGENTS.md dilewati: {exc}", file=sys.stderr)
-            action, note = "skipped", ""
-        print(f"AGENTS.md: {action}" + (f" ({note})" if note else ""))
+    code = _apply_agents(project, scope, no_agents, force_agents)
+    if code:
+        return code
 
     if retired:
         try:

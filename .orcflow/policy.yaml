@@ -1,0 +1,41 @@
+project: herdr-orc-bridge
+version: 1
+
+tracker:
+  kind: sbeads
+  ready: "sbeads ready"
+  show: "sbeads show {id}"
+  claim: "sbeads claim {id} --agent {agent}"
+  close: "sbeads close {id}"
+  export: "sbeads export"
+
+vcs:
+  kind: git
+  commit_by: orc
+  push_by: orc
+  worktree_per_bead: true
+
+authority:
+  close: orc
+  autonomy: false
+  allow_push: true
+
+verify:
+  global: "make test"
+
+wait:
+  kind: auto
+
+gates:
+  phases: []
+  auto: false
+
+placement:
+  default: orc-herdr-orc-bridge
+
+budgets:
+  S: 15m
+  M: 60m
+  L: 240m
+  stall: 12m
+  max_extension: 2

@@ -30,7 +30,7 @@ ORCINIT="$REPO_DIR/bin/orcinit"
 TMP="$(mktemp -d /tmp/orcinit-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=27
+TOTAL_TESTS=28
 PASSED=0
 FAILED=0
 
@@ -462,6 +462,22 @@ test_27() { # brief menyebut scope untuk export
     cleanup
 }
 
+test_28() { # pane sudah Orc: blok AGENTS.md dan brief tetap ditulis
+    local d="$TMP/t28/firesoc" out ret=0
+    agents_fixture "$d"
+    export HERDR_AGENT_GET_CMD="echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:root\",\"name\":\"\$1\",\"agent\":\"pi\"}}}'"
+    out=$( cd "$d" && "$ORCINIT" orc --split --bin pig-herdr firesoc 2>&1 ) || ret=$?
+    local brief="$TMP/state/brief/firesoc/brief-orc.md"
+    if [ "$ret" -eq 0 ] && echo "$out" | grep -q 'sudah menjadi orc-firesoc' \
+        && [ -f "$d/AGENTS.md" ] && grep -q 'orcflow:begin' "$d/AGENTS.md" \
+        && [ -f "$brief" ]; then
+        report_tap 28 "pane sudah Orc: AGENTS.md dan brief tetap ditulis" 0
+    else
+        report_tap 28 "pane sudah Orc: AGENTS.md dan brief tetap ditulis" 1 "exit=$ret out=$out"
+    fi
+    cleanup
+}
+
 test_1
 test_2
 test_3
@@ -489,6 +505,7 @@ test_24
 test_25
 test_26
 test_27
+test_28
 
 echo "# tests $TOTAL_TESTS"
 echo "# pass $PASSED"
