@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# TAP tests for orcflow. Run: bin/orcflow-test
+#
+# Each test builds a throwaway project in $TMP, so nothing here needs Herdr,
+# sbeads, git or the network. Modules are exercised through their __main__
+# (PYTHONPATH=bin/lib) until bin/orcflow is wired in a later bead.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+TOTAL_TESTS=6
+PASS=0
+FAIL=0
+
+report_tap() {
+    local n="$1" desc="$2" ok="$3" detail="${4:-}"
+    if [ "$ok" -eq 0 ]; then
+        printf 'ok %s - %s\n' "$n" "$desc"
+        PASS=$((PASS + 1))
+    else
+        printf 'not ok %s - %s\n' "$n" "$desc"
+        if [ -n "$detail" ]; then printf '# %s\n' "$detail"; fi
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+# jsonfield <dotted.path> ; reads JSON on stdin, prints a scalar
+jsonfield() {
+    python3 -c '
+import json, sys
+value = json.load(sys.stdin)
+for key in sys.argv[1].split("."):
+    value = value[int(key)] if isinstance(value, list) else value[key]
+print(str(value).lower() if isinstance(value, bool) else value)' "$1"
+}
+
+policy() {
+    python3 -m orc.flow.policy --json "$@"
+}
+
+write_policy() { # write_policy <dir> <<< "yaml"
+    mkdir -p "$1/.orcflow"
+    cat >"$1/.orcflow/policy.yaml"
+}
+
+test_1() { # tanpa policy: deny-all, semua fase bergerbang
+    local w="$TMP/t1" out ret=0
+    mkdir -p "$w"
+    out=$(policy "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] \
+        && [ "$(printf '%s' "$out" | jsonfield authority.close)" = "none" ] \
+        && [ "$(printf '%s' "$out" | jsonfield authority.autonomy)" = "false" ] \
+        && [ "$(printf '%s' "$out" | jsonfield gates.auto)" = "false" ]; then
+        report_tap 1 "tanpa policy: close=none, autonomy=false, gates tertutup" 0
+    else
+        report_tap 1 "tanpa policy: close=none, autonomy=false, gates tertutup" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_2() { # kunci tak dikenal di top-level ditolak
+    local w="$TMP/t2" out ret=0
+    write_policy "$w" <<'YAML'
+bogus_key: 1
+YAML
+    out=$(policy "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'bogus_key'; then
+        report_tap 2 "kunci tak dikenal ditolak dan disebut namanya" 0
+    else
+        report_tap 2 "kunci tak dikenal ditolak dan disebut namanya" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_3() { # kunci tak dikenal di dalam authority ditolak dengan path lengkap
+    local w="$TMP/t3" out ret=0
+    write_policy "$w" <<'YAML'
+authority:
+  closer: orc
+YAML
+    out=$(policy "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'authority.closer'; then
+        report_tap 3 "kunci asing nested ditolak dengan path authority.closer" 0
+    else
+        report_tap 3 "kunci asing nested ditolak dengan path authority.closer" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_4() { # local.yaml tidak boleh menaikkan wewenang
+    local w="$TMP/t4" out ret=0
+    write_policy "$w" <<'YAML'
+authority:
+  close: orc
+YAML
+    printf 'authority:\n  close: orcflow\n' >"$w/.orcflow/local.yaml"
+    out=$(policy "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'local.yaml'; then
+        report_tap 4 "local.yaml yang menaikkan authority ditolak" 0
+    else
+        report_tap 4 "local.yaml yang menaikkan authority ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_5() { # local.yaml boleh menimpa placement, authority tetap
+    local w="$TMP/t5" out ret=0
+    write_policy "$w" <<'YAML'
+authority:
+  close: orc
+YAML
+    printf 'placement:\n  python: w1\n' >"$w/.orcflow/local.yaml"
+    out=$(policy "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] \
+        && [ "$(printf '%s' "$out" | jsonfield placement.python)" = "w1" ] \
+        && [ "$(printf '%s' "$out" | jsonfield authority.close)" = "orc" ]; then
+        report_tap 5 "local.yaml menimpa placement, authority tetap dari policy" 0
+    else
+        report_tap 5 "local.yaml menimpa placement, authority tetap dari policy" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_6() { # --allow-close ditolak bila policy tidak memberi autonomy
+    local w="$TMP/t6" out ret=0
+    write_policy "$w" <<'YAML'
+authority:
+  close: orc
+  autonomy: false
+YAML
+    out=$(policy "$w" --allow-close 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -qi 'autonomy'; then
+        report_tap 6 "--allow-close ditolak saat autonomy=false" 0
+    else
+        report_tap 6 "--allow-close ditolak saat autonomy=false" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_1
+test_2
+test_3
+test_4
+test_5
+test_6
+
+printf '# tests %s\n' "$TOTAL_TESTS"
+printf '# pass %s\n' "$PASS"
+printf '# fail %s\n' "$FAIL"
+[ "$PASS" -eq "$TOTAL_TESTS" ]
