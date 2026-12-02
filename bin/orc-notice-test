@@ -138,7 +138,11 @@ else
 fi
 
 # 8. prefix idle diterima (watcher mengirim IDLE saat turn selesai)
-out="$(ORCMAIL_SCOPE=demo HERDR_BIN_PATH="$H4" HERDR_PANE_ID=wG:p2D \
+cat > "$TMP/f8" <<'FIX'
+        orc) echo '{"result":{"agent":{"pane_id":"wG:p1","agent":"pi"}}}'; exit 0 ;;
+FIX
+H8="$(stub "$TMP/f8")"
+out="$(HERDR_BIN_PATH="$H8" HERDR_PANE_ID=wG:p2D \
     "$NOTICE" --print idle "turn ended" 2>&1)"; ret=$?
 if [ $ret -eq 0 ] && echo "$out" | grep -q 'IDLE from'; then
     ok 8 "prefix idle diterima dan dicetak sebagai IDLE"
