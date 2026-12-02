@@ -25,7 +25,7 @@ USAGE
     exit 0
 fi
 
-TOTAL=7
+TOTAL=8
 PASSED=0
 FAILED=0
 ok() { echo "ok $1 - $2"; PASSED=$((PASSED+1)); }
@@ -135,6 +135,15 @@ if [ $ret -eq 0 ]; then
     ok 7 "dua pane pi: yang bernama orc-* dipilih, tidak ambigu"
 else
     not_ok 7 "dua pane pi: yang bernama orc-* dipilih, tidak ambigu" "exit=$ret out=$out"
+fi
+
+# 8. prefix idle diterima (watcher mengirim IDLE saat turn selesai)
+out="$(ORCMAIL_SCOPE=demo HERDR_BIN_PATH="$H4" HERDR_PANE_ID=wG:p2D \
+    "$NOTICE" --print idle "turn ended" 2>&1)"; ret=$?
+if [ $ret -eq 0 ] && echo "$out" | grep -q 'IDLE from'; then
+    ok 8 "prefix idle diterima dan dicetak sebagai IDLE"
+else
+    not_ok 8 "prefix idle diterima dan dicetak sebagai IDLE" "exit=$ret out=$out"
 fi
 
 echo "# tests $TOTAL"

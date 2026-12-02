@@ -18,12 +18,12 @@ import time
 from . import scope as scope_mod
 from .errors import BridgeError, UNVERIFIED, USAGE
 
-PREFIXES = ("done", "blocked", "ask", "report")
+PREFIXES = ("done", "blocked", "ask", "report", "idle")
 
 HELP = """orc-notice — bangunkan Orc dengan satu baris (dari pane mana pun).
 
 Pemakaian:
-  orc-notice <done|blocked|ask|report> "<satu baris>" [opsi]
+  orc-notice <done|blocked|ask|report|idle> "<satu baris>" [opsi]
 
 Opsi:
   --scope <slug>     pilih Orc scope itu (orc-<slug>); default dari workspace pane
@@ -95,7 +95,7 @@ def resolve_orc(client, scope: str) -> str:
 def send(client, prefix: str, body: str, scope: str = "", pane: str = "",
          print_only: bool = False, settle_timeout: float | None = None) -> int:
     if prefix not in PREFIXES:
-        raise BridgeError('usage: orc-notice done|blocked|ask|report "one line"', USAGE)
+        raise BridgeError('usage: orc-notice done|blocked|ask|report|idle "one line"', USAGE)
     if not body.strip():
         raise BridgeError("empty notice body; say what happened in one line", USAGE)
 
@@ -156,7 +156,7 @@ def main(argv: list[str]) -> int:
         index += 1
 
     if not rest or rest[0].lower() not in PREFIXES:
-        print('usage: orc-notice done|blocked|ask|report "one line"', file=sys.stderr)
+        print('usage: orc-notice done|blocked|ask|report|idle "one line"', file=sys.stderr)
         return USAGE
     prefix = rest[0].lower()
     body = " ".join(rest[1:]).strip()
