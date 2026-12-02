@@ -510,8 +510,9 @@ test_30() { # larangan close selalu ada; push mengikuti authority.allow_push
     out=$(PYTHONPATH="$REPO_DIR/bin/lib" python3 - <<'PY'
 from orc.flow import agents_md
 rules = agents_md.prohibitions({"authority": {"close": "orcflow", "allow_push": True},
-                                "vcs": {"commit_by": "orc", "allow_push": False}})
+                                "vcs": {"commit_by": "orc", "push_by": "orc"}})
 assert any("penutup menurut policy: orcflow" in rule for rule in rules), rules
+assert any(rule.startswith("push oleh: orc") for rule in rules), rules
 assert not any(rule == "jangan push" for rule in rules), rules
 rules = agents_md.prohibitions({"authority": {"close": "orc", "allow_push": False}})
 assert any(rule == "jangan push" for rule in rules), rules

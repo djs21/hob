@@ -121,8 +121,12 @@ def prohibitions(policy: dict[str, Any]) -> list[str]:
                  "(`orcmail ask` bila perlu)")
     rules.append(f"commit oleh: {vcs.get('commit_by') or 'none'} — "
                  "jangan commit di luar itu")
-    if not authority.get("allow_push"):
+    # Push is named like commit: silence would read as "workers may push".
+    push_by = str(vcs.get("push_by") or "none")
+    if not authority.get("allow_push") or push_by == "none":
         rules.append("jangan push")
+    else:
+        rules.append(f"push oleh: {push_by} — jangan push di luar itu")
     if str(tracker.get("kind") or "none") in ("sbeads", "bd"):
         rules.append("jangan menyentuh berkas database tracker langsung; "
                      "semua mutasi lewat CLI-nya")
