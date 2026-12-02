@@ -11,7 +11,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=6
+TOTAL_TESTS=14
 PASS=0
 FAIL=0
 
@@ -45,6 +45,43 @@ write_policy() { # write_policy <dir> <<< "yaml"
     mkdir -p "$1/.orcflow"
     cat >"$1/.orcflow/policy.yaml"
 }
+
+project() { # project <dir> <workflow-yaml>; policy + fake tracker + orders
+    local w="$1"
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders" "$w/test"
+    cat >"$w/.orcflow/policy.yaml" <<'YAML'
+project: demo
+tracker:
+  kind: file
+  show: "sh TRACKER show {id}"
+  ready: "sh TRACKER ready"
+  claim: "sh TRACKER claim {id}"
+  close: "sh TRACKER close {id}"
+vcs:
+  kind: git
+  commit_by: orc
+  worktree_per_bead: false
+authority:
+  close: orc
+verify:
+  global: "make test"
+YAML
+    cat >"$w/tracker.sh" <<'SH'
+#!/bin/sh
+case "$1" in
+  show) case "$2" in known-*) exit 0 ;; *) exit 1 ;; esac ;;
+  *) exit 0 ;;
+esac
+SH
+    chmod +x "$w/tracker.sh"
+    sed -i "s#TRACKER#$w/tracker.sh#g" "$w/.orcflow/policy.yaml"
+    printf 'BEAD: known-1\n' >"$w/orders/known-1.md"
+    printf 'BEAD: known-2\n' >"$w/orders/known-2.md"
+    : >"$w/test/acceptance"
+    cat >"$w/workflow/demo.yaml"
+}
+
+plan() { python3 -m orc.flow.plan --json "$@"; }
 
 test_1() { # tanpa policy: deny-all, semua fase bergerbang
     local w="$TMP/t1" out ret=0
@@ -134,12 +171,182 @@ YAML
     fi
 }
 
+test_7() { # workflow sah: plan ok, fase berurutan, daftar bead lengkap
+    local w="$TMP/t7" out ret=0
+    project "$w" <<'YAML'
+scope: demo
+phases:
+  - id: fondasi
+    beads: [known-1]
+  - id: inti
+    needs: [fondasi]
+    beads: [known-2]
+steps:
+  known-1:
+    role: worker
+    order: orders/known-1.md
+    acceptance: test/acceptance
+  known-2:
+    role: worker
+    order: orders/known-2.md
+    acceptance: test/acceptance
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] \
+        && [ "$(printf '%s' "$out" | jsonfield ok)" = "true" ] \
+        && [ "$(printf '%s' "$out" | jsonfield beads.0)" = "known-1" ] \
+        && [ "$(printf '%s' "$out" | jsonfield beads.1)" = "known-2" ]; then
+        report_tap 7 "workflow sah: ok dan urutan bead sesuai fase" 0
+    else
+        report_tap 7 "workflow sah: ok dan urutan bead sesuai fase" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_8() { # bead yang sama di dua fase ditolak
+    local w="$TMP/t8" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: satu
+    beads: [known-1]
+  - id: dua
+    beads: [known-1]
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'known-1'; then
+        report_tap 8 "bead ganda antar fase ditolak" 0
+    else
+        report_tap 8 "bead ganda antar fase ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_9() { # bead tidak ada di tracker ditolak
+    local w="$TMP/t9" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: satu
+    beads: [ghost-9]
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'ghost-9'; then
+        report_tap 9 "bead yang tidak ada di tracker ditolak" 0
+    else
+        report_tap 9 "bead yang tidak ada di tracker ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_10() { # siklus dependensi fase ditolak
+    local w="$TMP/t10" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: satu
+    needs: [dua]
+    beads: [known-1]
+  - id: dua
+    needs: [satu]
+    beads: [known-2]
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -qi 'siklus'; then
+        report_tap 10 "siklus dependensi fase ditolak" 0
+    else
+        report_tap 10 "siklus dependensi fase ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_11() { # acceptance hilang / order hilang ditolak
+    local w="$TMP/t11" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: satu
+    beads: [known-1]
+steps:
+  known-1:
+    role: worker
+    order: orders/tidak-ada.md
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'orders/tidak-ada.md'; then
+        report_tap 11 "order template yang hilang ditolak" 0
+    else
+        report_tap 11 "order template yang hilang ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_12() { # fase kosong dan kunci tak dikenal di workflow ditolak
+    local w="$TMP/t12" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: kosong
+    beads: []
+bogus: 1
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'bogus'; then
+        report_tap 12 "kunci tak dikenal di workflow ditolak" 0
+    else
+        report_tap 12 "kunci tak dikenal di workflow ditolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_13() { # peringatan: bead L tanpa dekomposisi, wip>1 tanpa worktree
+    local w="$TMP/t13" out ret=0
+    project "$w" <<'YAML'
+wip: 2
+phases:
+  - id: satu
+    beads: [known-1]
+steps:
+  known-1:
+    role: worker
+    size: L
+    order: orders/known-1.md
+    acceptance: test/acceptance
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && printf '%s' "$out" | grep -q 'worktree_per_bead' \
+        && printf '%s' "$out" | grep -q 'size L'; then
+        report_tap 13 "peringatan L tanpa dekomposisi dan wip>1 tanpa worktree" 0
+    else
+        report_tap 13 "peringatan L tanpa dekomposisi dan wip>1 tanpa worktree" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_14() { # bentuk --json stabil dan exit 0 saat hanya ada peringatan
+    local w="$TMP/t14" out ret=0
+    project "$w" <<'YAML'
+phases:
+  - id: satu
+    beads: [known-1]
+steps:
+  known-1:
+    role: worker
+    order: orders/known-1.md
+    acceptance: test/acceptance
+YAML
+    out=$(plan "$w" --scope demo 2>&1) || ret=$?
+    local keys
+    keys=$(printf '%s' "$out" | python3 -c 'import json,sys;print(",".join(sorted(json.load(sys.stdin))))')
+    if [ "$ret" -eq 0 ] && [ "$keys" = "beads,errors,ok,phases,scope,warnings" ]; then
+        report_tap 14 "bentuk --json stabil (beads,errors,ok,phases,scope,warnings)" 0
+    else
+        report_tap 14 "bentuk --json stabil (beads,errors,ok,phases,scope,warnings)" 1 "exit=$ret keys=$keys out=$out"
+    fi
+}
+
 test_1
 test_2
 test_3
 test_4
 test_5
 test_6
+test_7
+test_8
+test_9
+test_10
+test_11
+test_12
+test_13
+test_14
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"
