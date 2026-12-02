@@ -48,7 +48,7 @@ Exit code:
   0 sukses / SIAP        1 galat berkas atau pengiriman        2 pemakaian/identitas/Orc
   3 order tertunda / konflik        4 pengiriman tak terverifikasi
 
-Dokumentasi: README.md (bagian 2b) dan AGENTS.md. Skrip saudara: bin/orcinit.
+Dokumentasi: docs/commands.md, docs/protocol.md, AGENTS.md. Skrip saudara: bin/orcinit, bin/orcflow.
 """
 
 

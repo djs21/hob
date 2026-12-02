@@ -129,3 +129,37 @@ Repositori ini memakai sbeads sebagai papan kerja lokal. Papan adalah `.sbeads/s
 - **Bead wajib punya kriteria penerimaan yang bisa gagal**, plus bukti `file:line`. Bead tanpa tes atau tanpa anchor bukan bead, itu catatan.
 - **Ekspor setelah mutasi**: `sbeads export` supaya `issues.jsonl` ikut berubah dalam commit yang sama.
 - **Remote**: `origin` = `git@hob.github.com:djs21/hob.git`, branch `master` melacaknya. Sebelum remote ini ada, sepuluh commit hanya hidup di satu disk dan setiap laporan yang menyebut "pushed" salah.
+
+<!-- orcflow:begin scope=herdr-orc-bridge version=1 hash=sha256:d27a76d9103cdea3 -->
+## Orc contract (generated — do not hand-edit inside this block)
+
+1. Bootstrap: `orcflow doctor && orcmail doctor`. Selain `SIAP`: berhenti dan lapor, jangan lanjut.
+2. Tugas berikutnya: `orcflow next` — jangan menebak. Worker: `orcflow next --as worker`.
+3. Tool yang wajib dipakai:
+   - `orcflow` (wajib): jadwal, verifikasi acceptance, gerbang, status — contoh `orcflow next`
+   - `orcmail` (wajib): order, report, ask, deal, inbox — contoh `orcmail report "[bead] hasil" --file laporan.md`
+   - `orcinit` (opsional): jadikan pane ini Orc/pekerja dan tulis kontrak AGENTS.md — contoh `orcinit orc pig`
+   - `sbeads` (opsional): tracker bead (kalau policy memilih sbeads) — contoh `sbeads ready`
+   - `herdr` (opsional): pane, agen, liveness — contoh `herdr agent list`
+4. Larangan untuk repo INI:
+   - jangan menutup bead sendiri; hanya pemilik wewenang di policy yang menutup (`orcmail ask` bila perlu)
+   - commit oleh: orc — jangan commit di luar itu
+   - jangan push
+   - jangan menyentuh berkas database tracker langsung; semua mutasi lewat CLI-nya
+   - jangan menunggu dengan loop `sleep`; akhiri giliran
+5. Report: subjek diawali `[<bead>]`, akhiri giliran setelah melapor; dilarang menunggu dengan `sleep`.
+   Scope: `herdr-orc-bridge` — `export ORCMAIL_SCOPE=herdr-orc-bridge`.
+<!-- orcflow:end -->
+
+## 8. Hierarki DOX (AGENTS.md)
+
+- **Read Before Editing**: Sebelum mengedit path mana pun, baca root `AGENTS.md` lalu telusuri setiap child `AGENTS.md` di sepanjang rute menuju target. Dokumen terdekat mengatur detail lokal tanpa melemahkan kontrak root atau DOX.
+- **Update After Editing**: Setiap perubahan bermakna pada struktur, kontrak, ownership, workflow, atau index mewajibkan pembaruan `AGENTS.md` terdekat (dan parent jika index/batas berubah) sebelum tugas selesai.
+- **Closeout**: Periksa ulang path yang berubah terhadap rantai DOX, segarkan `Child DOX Index` yang terdampak, hapus teks usang, dan jalankan verifikasi yang relevan.
+
+### Child DOX Index
+
+- [docs/AGENTS.md](docs/AGENTS.md) — dokumentasi desain, rencana kerja, arsip order, dan status `docs/superpowers/`.
+- [bin/AGENTS.md](bin/AGENTS.md) — entry point CLI (`orcmail`, `orcflow`, `orcinit`, `orc-notice`, `herdr-watch`, `install.sh`) dan test runner.
+- [test/AGENTS.md](test/AGENTS.md) — suite pengujian TAP (`herdr-watch-test`, `lib-orc-test`, `help-test`) dan fixture `HERDR_*_CMD`.
+- [systemd/AGENTS.md](systemd/AGENTS.md) — unit systemd user `herdr-watch.service`.

@@ -19,7 +19,7 @@ help:
 	@echo "  install          Install binaries and systemd user unit symlinks"
 	@echo "  doctor           Run orcmail doctor inspection and orc-notice selftest"
 	@echo "  status           Display systemd unit status, logs, and watcher processes"
-	@echo "  test             Run all test suites (herdr-watch-test and orcmail-test)"
+	@echo "  test             Run all 7 test suites (watch, mail, init, notice, orcflow, help, lib)"
 	@echo "  uninstall        Remove symlinks (pass CONFIRM=1 to stop service)"
 
 check:

@@ -2,6 +2,8 @@
 
 Jembatan komunikasi berbasis berkas (*file-based mailboxes*) dan notifikasi pointer satu baris antara agen AI pekerja di pane Herdr dan Orc (koordinator kampanye).
 
+Untuk referensi teknis ringkas yang ditujukan bagi agen AI (arsitektur, skema policy, adapter, engine, pengujian, dan daftar perintah dengan rujukan `file:line`), lihat [docs/README.md](docs/README.md).
+
 ---
 
 ## 1. Mengapa `orcmail`?

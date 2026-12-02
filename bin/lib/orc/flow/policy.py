@@ -51,6 +51,8 @@ SCHEMA: dict[str, Any] = {
     "wait": {"kind": "str", "path": "str"},
     "gates": {"phases": "list", "auto": "bool"},
     "placement": "map",
+    "log": "map",
+    "paths": "map",
     "budgets": {"S": "str", "M": "str", "L": "str", "stall": "str",
                 "max_extension": "int"},
 }
