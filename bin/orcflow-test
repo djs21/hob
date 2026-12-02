@@ -11,7 +11,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=14
+TOTAL_TESTS=25
 PASS=0
 FAIL=0
 
@@ -333,6 +333,227 @@ YAML
     fi
 }
 
+test_15() { # tracker file: ready hanya OPEN, close memindahkan, export menulis jsonl
+    local w="$TMP/t15" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"OPEN"}\n{"id":"b-2","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    out=$(python3 - "$w" <<'PY'
+import sys
+from orc.flow.adapters.tracker import Tracker
+tracker = Tracker({"tracker": {"kind": "file"}}, sys.argv[1])
+assert tracker.ready() == ["b-1"], tracker.ready()
+tracker.close("b-1")
+assert tracker.ready() == [], tracker.ready()
+assert tracker.export() == 2
+print("ok")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
+        report_tap 15 "tracker file: ready OPEN, close memindahkan, export jsonl" 0
+    else
+        report_tap 15 "tracker file: ready OPEN, close memindahkan, export jsonl" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_16() { # tracker template: claim meneruskan id dan agen ke perintah policy
+    local w="$TMP/t16" log="$TMP/t16.log" ret=0
+    mkdir -p "$w"
+    cat >"$w/fake.sh" <<'SH'
+#!/bin/sh
+echo "$@" >> "$FAKE_LOG"
+exit 0
+SH
+    chmod +x "$w/fake.sh"; : >"$log"
+    FAKE_LOG="$log" python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.adapters.tracker import Tracker
+root = sys.argv[1]
+policy = {"tracker": {"kind": "sbeads",
+    "claim": f"sh {root}/fake.sh claim {{id}} {{agent}}",
+    "show": f"sh {root}/fake.sh show {{id}}"}}
+tracker = Tracker(policy, root)
+tracker.claim("b-2", "agentX")
+PY
+    if [ "$ret" -eq 0 ] && grep -q 'claim b-2 agentX' "$log"; then
+        report_tap 16 "tracker template meneruskan id dan agen ke perintah" 0
+    else
+        report_tap 16 "tracker template meneruskan id dan agen ke perintah" 1 "exit=$ret log=$(cat "$log" 2>/dev/null)"
+    fi
+}
+
+test_17() { # tracker none menolak close, ready kosong (tidak berpura-pura)
+    local out ret=0
+    out=$(python3 - <<'PY'
+from orc.flow.adapters.tracker import Tracker, TrackerError
+tracker = Tracker({"tracker": {"kind": "none"}}, "/tmp")
+assert tracker.ready() == []
+try:
+    tracker.close("b-1")
+except TrackerError:
+    print("refused")
+PY
+) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "refused" ]; then
+        report_tap 17 "tracker none: ready kosong dan close menolak" 0
+    else
+        report_tap 17 "tracker none: ready kosong dan close menolak" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_18() { # show bead yang tidak ada mengembalikan False
+    local w="$TMP/t18" ret=0
+    mkdir -p "$w/.orcflow"
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.adapters.tracker import Tracker
+tracker = Tracker({"tracker": {"kind": "file"}}, sys.argv[1])
+assert tracker.show("b-1") is True
+assert tracker.show("nope") is False
+PY
+    if [ "$ret" -eq 0 ]; then
+        report_tap 18 "show bead tak dikenal = False, bukan crash" 0
+    else
+        report_tap 18 "show bead tak dikenal = False, bukan crash" 1 "exit=$ret"
+    fi
+}
+
+test_19() { # transport orcmail: order memanggil role dan --file
+    local w="$TMP/t19" log="$TMP/t19.log" ret=0
+    mkdir -p "$w"; : >"$log"
+    cat >"$w/fake-orcmail" <<'SH'
+#!/bin/sh
+echo "$@" >> "$FAKE_LOG"
+exit 0
+SH
+    chmod +x "$w/fake-orcmail"
+    FAKE_LOG="$log" python3 - "$w" <<'PY' || ret=$?
+import os, sys
+from orc.flow.adapters.transport import Transport
+root = sys.argv[1]
+os.environ["ORCMAIL_BIN"] = f"{root}/fake-orcmail"
+transport = Transport({}, root, "demo")
+transport.order("worker-kalender", "orders/b-1.md", "b-1")
+PY
+    if [ "$ret" -eq 0 ] && grep -q 'order worker-kalender --file orders/b-1.md' "$log"; then
+        report_tap 19 "transport orcmail: order <role> --file <path>" 0
+    else
+        report_tap 19 "transport orcmail: order <role> --file <path>" 1 "exit=$ret log=$(cat "$log" 2>/dev/null)"
+    fi
+}
+
+test_20() { # transport file: surat ditulis ke inbox scope dengan BEAD
+    local w="$TMP/t20" ret=0
+    mkdir -p "$w"
+    ORCFLOW_TRANSPORT=file python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc.flow.adapters.transport import Transport
+root = sys.argv[1]
+transport = Transport({}, root, "demo")
+path = transport.order("worker-kalender", "orders/b-1.md", "b-1")
+text = open(path).read()
+assert "BEAD: b-1" in text and "worker-kalender" in text, text
+PY
+    if [ "$ret" -eq 0 ] && ls "$w/state/inbox/demo"/*.md >/dev/null 2>&1; then
+        report_tap 20 "transport file menulis surat berisi BEAD ke inbox scope" 0
+    else
+        report_tap 20 "transport file menulis surat berisi BEAD ke inbox scope" 1 "exit=$ret"
+    fi
+}
+
+test_21() { # sink: orc.sink mengirim satu baris ke socket yang menunggu
+    local sock="$TMP/t21.sock" out="$TMP/t21.out" ret=0
+    python3 - "$sock" "$out" <<'PY' &
+import os, socket, sys
+path, out = sys.argv[1], sys.argv[2]
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(1)
+connection, _ = server.accept()
+line = connection.makefile("r", encoding="utf-8").readline()
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write(line)
+PY
+    local pid=$!
+    python3 -m orc.sink --path "$sock" --msg "MAIL /tmp/x.md" >/dev/null 2>&1 || ret=$?
+    wait "$pid" 2>/dev/null
+    if [ "$ret" -eq 0 ] && grep -q 'MAIL /tmp/x.md' "$out" 2>/dev/null; then
+        report_tap 21 "sink mengirim 'MAIL <path>' ke socket" 0
+    else
+        report_tap 21 "sink mengirim 'MAIL <path>' ke socket" 1 "exit=$ret out=$(cat "$out" 2>/dev/null)"
+    fi
+}
+
+test_22() { # wait: menerima MAIL tanpa polling
+    local sock="$TMP/t22.sock" out ret=0
+    ( python3 -m orc.sink --path "$sock" --msg "MAIL /tmp/x.md" >/dev/null 2>&1 ) &
+    local pid=$!
+    out=$(python3 -m orc.flow.wait --path "$sock" --deadline 5 --cleanup 2>&1) || ret=$?
+    wait "$pid" 2>/dev/null
+    if [ "$ret" -eq 0 ] && [ "$out" = "mail MAIL /tmp/x.md" ]; then
+        report_tap 22 "wait menerima mail lewat select" 0
+    else
+        report_tap 22 "wait menerima mail lewat select" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_23() { # wait: deadline lewat = timeout, bukan menggantung
+    local sock="$TMP/t23.sock" out ret=0
+    out=$(python3 -m orc.flow.wait --path "$sock" --deadline 0.2 --cleanup 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "timeout" ]; then
+        report_tap 23 "wait mengembalikan timeout saat deadline lewat" 0
+    else
+        report_tap 23 "wait mengembalikan timeout saat deadline lewat" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_24() { # wait --cleanup menghapus socket
+    local sock="$TMP/t24.sock"
+    python3 -m orc.flow.wait --path "$sock" --deadline 0.1 --cleanup >/dev/null 2>&1 || true
+    if [ ! -e "$sock" ]; then
+        report_tap 24 "wait --cleanup menghapus socket" 0
+    else
+        report_tap 24 "wait --cleanup menghapus socket" 1 "socket masih ada"
+    fi
+}
+
+test_25() { # mail.post memberi tahu event sink setelah surat ditulis
+    local w="$TMP/t25" sock="$TMP/t25.sock" out="$TMP/t25.out" ret=0
+    mkdir -p "$w"
+    python3 - "$sock" "$out" <<'PY' &
+import os, socket, sys
+path, out = sys.argv[1], sys.argv[2]
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(1)
+connection, _ = server.accept()
+line = connection.makefile("r", encoding="utf-8").readline()
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write(line)
+PY
+    local pid=$!
+    ORCMAIL_EVENT_SINK="$sock" HERDR_PANE_ID="tp:test" python3 - "$w" <<'PY' || ret=$?
+import sys
+from orc import mail
+class FakeClient:
+    def agent_get(self, target):
+        return {"name": "tester"}
+    def agent_prompt(self, target, text):
+        return {}
+mail.post(FakeClient(), sys.argv[1], "report", "demo", "subj", "body", no_notify=True)
+PY
+    wait "$pid" 2>/dev/null
+    if [ "$ret" -eq 0 ] && grep -q '^MAIL /' "$out" 2>/dev/null; then
+        report_tap 25 "mail.post mengirim MAIL ke event sink" 0
+    else
+        report_tap 25 "mail.post mengirim MAIL ke event sink" 1 "exit=$ret out=$(cat "$out" 2>/dev/null)"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -347,6 +568,17 @@ test_11
 test_12
 test_13
 test_14
+test_15
+test_16
+test_17
+test_18
+test_19
+test_20
+test_21
+test_22
+test_23
+test_24
+test_25
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"

@@ -55,6 +55,19 @@ def resolve_orc(client: Any, scope: str = "") -> str:
     return candidates[0]
 
 
+def emit_sink(path: str) -> None:
+    """Tell a waiting orchestrator that a message is durably on disk.
+
+    Best effort on purpose: an absent or closed sink must never turn a delivered
+    report into a failed one. `orcflow` creates the socket and blocks on it.
+    """
+    target = os.environ.get("ORCMAIL_EVENT_SINK", "")
+    if not target:
+        return
+    from . import sink as sink_mod
+    sink_mod.emit(target, f"MAIL {os.path.abspath(path)}")
+
+
 def post(client: Any, root: str, kind: str, scope: str, subject: str, body: str,
          from_pane: str = "", no_notify: bool = False) -> int:
     """Write a report/decision and wake the Orc with one pointer line."""
@@ -65,6 +78,7 @@ def post(client: Any, root: str, kind: str, scope: str, subject: str, body: str,
     from_name = str(info.get("name") or info.get("label") or "-")
     path = state.write_message(root, "inbox", scope, sender, from_name,
                                subject, body, extra={"from_agent": from_name})
+    emit_sink(path)
     if no_notify:
         print(path)
         return 0
