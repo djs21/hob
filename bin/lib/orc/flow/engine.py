@@ -106,6 +106,7 @@ class Engine:
                                            str(entry.get("worktree") or ""))
             if verdict == 0:
                 entry["verified"] = True
+                self._consume(data, payload.get("path"))
                 beads[bead] = entry
                 self._close(bead, entry)
                 beads.pop(bead, None)
@@ -114,6 +115,7 @@ class Engine:
             entry["attempt"] = int(entry.get("attempt") or 0) + 1
             max_attempts = int((self.steps.get(bead, {}) or {}).get("retry", {}).get("max", 2))
             if entry["attempt"] > max_attempts:
+                self._consume(data, payload.get("path"))
                 self.tracker.block(bead, "acceptance gagal")
                 self._ask(f"BLOCKED: {bead} gagal acceptance setelah {entry['attempt']} attempt")
                 beads.pop(bead, None)
@@ -144,6 +146,15 @@ class Engine:
         return {"idle": True}
 
     # -- helpers --------------------------------------------------------
+    def _consume(self, data: dict[str, Any], path: Any) -> None:
+        """A report is processed once; otherwise the inbox re-verifies forever."""
+        if not path:
+            return
+        consumed = list(data.get("consumed") or [])
+        if str(path) not in consumed:
+            consumed.append(str(path))
+        data["consumed"] = consumed
+
     def _close(self, bead: str, entry: dict[str, Any]) -> None:
         authority = dict(self.policy.get("authority") or {})
         owner = str(authority.get("close") or "none")
@@ -182,6 +193,7 @@ class Engine:
 
     def _reports(self) -> dict[str, str]:
         found: dict[str, str] = {}
+        consumed = set(self.state.load().get("consumed") or [])
         base = policy_mod.mailbox_root(self.root, self.policy)
         directory = os.path.join(base, "inbox", self.scope)
         if not os.path.isdir(directory):
@@ -194,6 +206,8 @@ class Engine:
                 with open(path, encoding="utf-8") as handle:
                     text = handle.read()
             except OSError:
+                continue
+            if path in consumed:
                 continue
             bead = _bead_of(text)
             if bead:

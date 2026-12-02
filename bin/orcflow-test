@@ -34,7 +34,7 @@ export PYTHONPATH="$ROOT/bin/lib${PYTHONPATH:+:$PYTHONPATH}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/orcflow-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-TOTAL_TESTS=79
+TOTAL_TESTS=89
 PASS=0
 FAIL=0
 
@@ -1489,15 +1489,15 @@ import os, sys
 from orc.flow import policy
 root = sys.argv[1]
 effective = policy.load(root)
-assert effective["paths"]["mailbox"] == "state", effective["paths"]
-assert policy.mailbox_root(root, effective) == os.path.join(root, "state")
+assert effective["paths"]["mailbox"] == ".agents/mailbox", effective["paths"]
+assert policy.mailbox_root(root, effective) == os.path.join(root, ".agents/mailbox")
 print("ok")
 PY
 ) || ret=$?
     if [ "$ret" -eq 0 ] && [ "$out" = "ok" ]; then
-        report_tap 69 "mailbox default = <project>/state" 0
+        report_tap 69 "mailbox default = <project>/.agents/mailbox" 0
     else
-        report_tap 69 "mailbox default = <project>/state" 1 "exit=$ret out=$out"
+        report_tap 69 "mailbox default = <project>/.agents/mailbox" 1 "exit=$ret out=$out"
     fi
 }
 
@@ -1619,8 +1619,8 @@ PY
 
 test_74() { # report front matter bead: dikenali
     local w="$TMP/t74" out ret=0
-    mkdir -p "$w/state/inbox/demo"
-    cat >"$w/state/inbox/demo/r1.md" <<'MD'
+    mkdir -p "$w/.agents/mailbox/inbox/demo"
+    cat >"$w/.agents/mailbox/inbox/demo/r1.md" <<'MD'
 ---
 from_pane: w1
 subject: [b-1] selesai
@@ -1632,10 +1632,11 @@ MD
 import sys
 from orc.flow import policy
 from orc.flow.engine import Engine
+from orc.flow.state import RunState
 root = sys.argv[1]
 effective = policy.load(root)
 engine = Engine(root, "demo", effective, {"phases": [], "steps": {}}, None, None,
-                None, None, None)
+                None, None, RunState(root, "demo"))
 assert set(engine._reports()) == {"b-1"}, engine._reports()
 print("ok")
 PY
@@ -1649,15 +1650,16 @@ PY
 
 test_75() { # report dengan [id] di subjek saja dikenali
     local w="$TMP/t75" out ret=0
-    mkdir -p "$w/state/inbox/demo"
-    printf -- '---\nsubject: [b-2] selesai\n---\nisi\n' >"$w/state/inbox/demo/r2.md"
+    mkdir -p "$w/.agents/mailbox/inbox/demo"
+    printf -- '---\nsubject: [b-2] selesai\n---\nisi\n' >"$w/.agents/mailbox/inbox/demo/r2.md"
     out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
 import sys
 from orc.flow import policy
 from orc.flow.engine import Engine
+from orc.flow.state import RunState
 root = sys.argv[1]
 engine = Engine(root, "demo", policy.load(root), {"phases": [], "steps": {}},
-                None, None, None, None, None)
+                None, None, None, None, RunState(root, "demo"))
 assert set(engine._reports()) == {"b-2"}, engine._reports()
 print("ok")
 PY
@@ -1671,15 +1673,16 @@ PY
 
 test_76() { # report tanpa id diabaikan, bukan crash
     local w="$TMP/t76" out ret=0
-    mkdir -p "$w/state/inbox/demo"
-    printf -- '---\nsubject: tanpa id\n---\nisi tanpa penanda\n' >"$w/state/inbox/demo/r3.md"
+    mkdir -p "$w/.agents/mailbox/inbox/demo"
+    printf -- '---\nsubject: tanpa id\n---\nisi tanpa penanda\n' >"$w/.agents/mailbox/inbox/demo/r3.md"
     out=$(PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY'
 import sys
 from orc.flow import policy
 from orc.flow.engine import Engine
+from orc.flow.state import RunState
 root = sys.argv[1]
 engine = Engine(root, "demo", policy.load(root), {"phases": [], "steps": {}},
-                None, None, None, None, None)
+                None, None, None, None, RunState(root, "demo"))
 assert engine._reports() == {}, engine._reports()
 print("ok")
 PY
@@ -1798,6 +1801,197 @@ PY
     fi
 }
 
+test_80() { # orcmail memakai <mailbox>/<scope>.sink bila env kosong
+    local w="$TMP/t80" sock="$TMP/t80.sock" out="$TMP/t80.out"
+    mkdir -p "$w"
+    printf '%s\n' "$sock" >"$w/demo.sink"
+    python3 - "$sock" "$out" <<'PY' &
+import os, socket, sys
+path, out = sys.argv[1], sys.argv[2]
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path); server.listen(1)
+connection, _ = server.accept()
+line = connection.makefile("r", encoding="utf-8").readline()
+open(out, "w", encoding="utf-8").write(line)
+PY
+    local pid=$!
+    env -u ORCMAIL_EVENT_SINK HERDR_PANE_ID=tp:test PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY' || true
+import sys
+from orc import mail
+class Client:
+    def agent_get(self, target): return {"name": "tester"}
+    def agent_prompt(self, target, text): return {}
+mail.post(Client(), sys.argv[1], "report", "demo", "subj", "body", no_notify=True)
+PY
+    wait "$pid" 2>/dev/null
+    if grep -q '^MAIL /' "$out" 2>/dev/null; then
+        report_tap 80 "orcmail memakai sink file saat env kosong" 0
+    else
+        report_tap 80 "orcmail memakai sink file saat env kosong" 1 "out=$(cat "$out" 2>/dev/null)"
+    fi
+}
+
+test_81() { # env sink menang atas sink file
+    local w="$TMP/t81" sock="$TMP/t81.sock" out="$TMP/t81.out"
+    mkdir -p "$w"
+    printf '%s\n' "$TMP/t81-mati.sock" >"$w/demo.sink"
+    python3 - "$sock" "$out" <<'PY' &
+import os, socket, sys
+path, out = sys.argv[1], sys.argv[2]
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path); server.listen(1)
+connection, _ = server.accept()
+line = connection.makefile("r", encoding="utf-8").readline()
+open(out, "w", encoding="utf-8").write(line)
+PY
+    local pid=$!
+    ORCMAIL_EVENT_SINK="$sock" HERDR_PANE_ID=tp:test PYTHONPATH="$ROOT/bin/lib" python3 - "$w" <<'PY' || true
+import sys
+from orc import mail
+class Client:
+    def agent_get(self, target): return {"name": "tester"}
+    def agent_prompt(self, target, text): return {}
+mail.post(Client(), sys.argv[1], "report", "demo", "subj", "body", no_notify=True)
+PY
+    wait "$pid" 2>/dev/null
+    if grep -q '^MAIL /' "$out" 2>/dev/null; then
+        report_tap 81 "env ORCMAIL_EVENT_SINK menang atas sink file" 0
+    else
+        report_tap 81 "env ORCMAIL_EVENT_SINK menang atas sink file" 1 "out=$(cat "$out" 2>/dev/null)"
+    fi
+}
+
+test_82() { # run --once membuat lalu menghapus sink file
+    local w="$TMP/t82" out ret=0
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders"
+    printf 'project: demo\ntracker:\n  kind: file\nvcs:\n  kind: none\nplacement:\n  default: w1\nauthority:\n  close: orc\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    printf 'phases:\n  - id: p1\n    beads: [b-1]\nsteps:\n  b-1:\n    order: orders/b-1.md\n    acceptance: "true"\n' >"$w/workflow/demo.yaml"
+    out=$(cd "$w" && ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file "$ROOT/bin/orcflow" run --once 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && [ ! -e "$w/.orcflow/demo.sink" ] && echo "$out" | grep -q 'done'; then
+        report_tap 82 "run --once membuat lalu menghapus sink file" 0
+    else
+        report_tap 82 "run --once membuat lalu menghapus sink file" 1 "exit=$ret out=$out sink=$(ls "$w/.orcflow" 2>/dev/null)"
+    fi
+}
+
+test_83() { # run --once mengirim satu dispatch lalu keluar
+    local w="$TMP/t83" out ret=0
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders"
+    printf 'project: demo\ntracker:\n  kind: file\nvcs:\n  kind: none\nplacement:\n  default: w1\nauthority:\n  close: orc\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    printf 'phases:\n  - id: p1\n    beads: [b-1]\nsteps:\n  b-1:\n    order: orders/b-1.md\n    acceptance: "true"\n' >"$w/workflow/demo.yaml"
+    out=$(cd "$w" && ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file "$ROOT/bin/orcflow" run --once 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && echo "$out" | grep -q 'dispatch b-1 -> w1' \
+        && grep -q '"status": "IN_PROGRESS"' "$w/.orcflow/tracker.jsonl"; then
+        report_tap 83 "run --once mengirim satu dispatch lalu keluar" 0
+    else
+        report_tap 83 "run --once mengirim satu dispatch lalu keluar" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_84() { # run --timeout membatasi tunggu, tidak menunggu stall
+    local w="$TMP/t84" out ret=0 start end
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders"
+    printf 'project: demo\ntracker:\n  kind: file\nvcs:\n  kind: none\nplacement:\n  default: w1\nauthority:\n  close: orc\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"IN_PROGRESS"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    printf 'phases:\n  - id: p1\n    beads: [b-1]\nsteps:\n  b-1:\n    order: orders/b-1.md\n    acceptance: "true"\n' >"$w/workflow/demo.yaml"
+    printf '{"run":"run-demo","scope":"demo","beads":{"b-1":{"role":"w1","attempt":1}},"approvals":[]}\n' >"$w/.orcflow/run-demo.json"
+    start=$(date +%s)
+    out=$(cd "$w" && ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file "$ROOT/bin/orcflow" run --once --timeout 1 2>&1) || ret=$?
+    end=$(date +%s)
+    if [ "$ret" -eq 0 ] && echo "$out" | grep -q 'wait deadline=1s' && [ $((end - start)) -lt 8 ]; then
+        report_tap 84 "run --timeout 1 membatasi tunggu" 0
+    else
+        report_tap 84 "run --timeout 1 membatasi tunggu" 1 "exit=$ret elapsed=$((end - start)) out=$out"
+    fi
+}
+
+test_85() { # run --once dengan semua closed = done, tanpa menunggu
+    local w="$TMP/t85" out ret=0
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders"
+    printf 'project: demo\ntracker:\n  kind: file\nvcs:\n  kind: none\nplacement:\n  default: w1\nauthority:\n  close: orc\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"CLOSED"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    printf 'phases:\n  - id: p1\n    beads: [b-1]\nsteps:\n  b-1:\n    order: orders/b-1.md\n    acceptance: "true"\n' >"$w/workflow/demo.yaml"
+    out=$(cd "$w" && ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file "$ROOT/bin/orcflow" run --once 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && echo "$out" | grep -q 'orcflow run: done'; then
+        report_tap 85 "run --once dengan semua closed = done" 0
+    else
+        report_tap 85 "run --once dengan semua closed = done" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_86() { # template + docs menyebut mailbox di root project
+    local w="$TMP/t86" out ret=0
+    mkdir -p "$w"; git -C "$w" init -q
+    out=$(cd "$w" && "$ROOT/bin/orcflow" init --detect 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && grep -q '.agents/mailbox' "$w/.orcflow/policy.yaml" \
+        && grep -q '.agents/mailbox' "$ROOT/docs/state-layout.md" \
+        && grep -q '.agents/mailbox' "$ROOT/README.md"; then
+        report_tap 86 "template init dan docs menyebut .agents/mailbox" 0
+    else
+        report_tap 86 "template init dan docs menyebut .agents/mailbox" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_87() { # doctor menolak bila ORCMAIL_STATE_DIR berbeda dengan paths.mailbox
+    local w="$TMP/t87" out ret=0
+    mkdir -p "$w/.orcflow"
+    printf 'tracker:\n  kind: file\nplacement:\n  default: w1\npaths:\n  mailbox: mail\n' >"$w/.orcflow/policy.yaml"
+    printf '<!-- orcflow:begin version=1 -->\n<!-- orcflow:end -->\n' >"$w/AGENTS.md"
+    out=$(ORCMAIL_STATE_DIR=/tmp/lain python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 2 ] && printf '%s' "$out" | grep -q 'berbeda dengan paths.mailbox'; then
+        report_tap 87 "doctor menolak mailbox env berbeda dari policy" 0
+    else
+        report_tap 87 "doctor menolak mailbox env berbeda dari policy" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_88() { # repo lama dengan state/ tidak membuat doctor gagal
+    local w="$TMP/t88" out ret=0
+    mkdir -p "$w/.orcflow" "$w/state/inbox/demo"
+    printf 'tracker:\n  kind: file\nplacement:\n  default: w1\n' >"$w/.orcflow/policy.yaml"
+    printf '<!-- orcflow:begin version=1 -->\n<!-- orcflow:end -->\n' >"$w/AGENTS.md"
+    out=$(env -u ORCMAIL_STATE_DIR PYTHONPATH="$ROOT/bin/lib" python3 -m orc.flow.doctor "$w" 2>&1) || ret=$?
+    if [ "$ret" -eq 0 ] && [ "$out" = "ORCFLOW SIAP" ]; then
+        report_tap 88 "repo lama dengan state/ tetap SIAP (migrasi no-op)" 0
+    else
+        report_tap 88 "repo lama dengan state/ tetap SIAP (migrasi no-op)" 1 "exit=$ret out=$out"
+    fi
+}
+
+test_89() { # E2E: report lewat orcmail nyata membangunkan run lewat sink file
+    local w="$TMP/t89" out ret=0
+    mkdir -p "$w/.orcflow" "$w/workflow" "$w/orders" "$w/mail"
+    printf 'project: demo\ntracker:\n  kind: file\nvcs:\n  kind: none\nplacement:\n  default: w1\nauthority:\n  close: orcflow\n  autonomy: true\npaths:\n  mailbox: mail\n' >"$w/.orcflow/policy.yaml"
+    printf '{"id":"b-1","status":"OPEN"}\n' >"$w/.orcflow/tracker.jsonl"
+    printf 'BEAD: b-1\n' >"$w/orders/b-1.md"
+    printf 'phases:\n  - id: p1\n    beads: [b-1]\nsteps:\n  b-1:\n    order: orders/b-1.md\n    acceptance: "true"\n' >"$w/workflow/demo.yaml"
+    ( cd "$w" && ORCFLOW_PLACEMENT=none ORCFLOW_TRANSPORT=file "$ROOT/bin/orcflow" run --timeout 15 >"$TMP/t89.out" 2>&1; echo $? >"$TMP/t89.rc" ) &
+    local pid=$!
+    local i=0
+    until [ -f "$w/.orcflow/demo.sink" ] || [ $i -ge 50 ]; do i=$((i+1)); sleep 0.1; done
+    ( cd "$w" && env -u ORCMAIL_EVENT_SINK ORCMAIL_STATE_DIR= HERDR_PANE_ID=tp:worker \
+        HERDR_AGENT_GET_CMD="echo '{\"result\":{\"agent\":{\"pane_id\":\"tp:worker\",\"agent\":\"pi\",\"name\":\"worker-demo\"}}}'" \
+        "$ROOT/bin/orcmail" report "[b-1] selesai" --no-notify --bead b-1 --scope demo --text "isi" ) >/dev/null 2>&1
+    wait "$pid" 2>/dev/null
+    ret=$(cat "$TMP/t89.rc" 2>/dev/null)
+    if [ "$ret" = "0" ] && grep -q '"status": "CLOSED"' "$w/.orcflow/tracker.jsonl" \
+        && grep -q 'verify b-1' "$TMP/t89.out"; then
+        report_tap 89 "E2E: report orcmail nyata membangunkan run lewat sink file" 0
+    else
+        report_tap 89 "E2E: report orcmail nyata membangunkan run lewat sink file" 1 "rc=$ret out=$(cat "$TMP/t89.out") tracker=$(cat "$w/.orcflow/tracker.jsonl")"
+    fi
+}
+
 test_1
 test_2
 test_3
@@ -1877,6 +2071,16 @@ test_76
 test_77
 test_78
 test_79
+test_80
+test_81
+test_82
+test_83
+test_84
+test_85
+test_86
+test_87
+test_88
+test_89
 
 printf '# tests %s\n' "$TOTAL_TESTS"
 printf '# pass %s\n' "$PASS"

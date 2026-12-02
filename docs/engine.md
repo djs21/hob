@@ -14,6 +14,14 @@ Documents `orcflow`'s execution engine: `plan_next` vs `apply`, action types, wh
 
 ## Actions & Clocks
 
+- `_reports()` reads the mailbox resolved by `paths.mailbox` and accepts the bead
+  id from `bead:` front matter, a `BEAD:` line, or `[id]` in the subject.
+- Acceptance runs in the bead's worktree when one is recorded; `verify.global`
+  runs in the main checkout inside `apply("done")` and a non-zero exit means the
+  run is not done and the tracker is not exported.
+- `run` blocks on the sink with a deadline. For a bounded dispatcher use
+  `run --once` (one transition) or `run --step --timeout N`.
+
 | Concept | Default | Interaction |
 |---|---|---|
 | `DEFAULT_SIZE` | `"M"` (`60m`) | Used when bead has no explicit size |
@@ -35,6 +43,17 @@ bin/orcflow plan --scope herdr-orc-bridge
 bin/orcflow approve review --by orc
 bin/orcflow status --audit
 ```
+
+## Reports, acceptance and bounded runs
+
+- `_reports()` reads the mailbox resolved by `paths.mailbox` (default
+  `.agents/mailbox`) and accepts the bead id from `bead:` front matter, a `BEAD:`
+  line, or `[id]` in the subject.
+- Acceptance runs in the bead's worktree when one is recorded; `verify.global`
+  runs in the main checkout inside `apply("done")`, and a non-zero exit means the
+  run is not done and the tracker is not exported.
+- `run` blocks on the sink with a deadline (`stall`). For a bounded dispatcher:
+  `run --once` (one transition), `run --step --timeout N` (one wait, bounded).
 
 ## Failure Modes
 

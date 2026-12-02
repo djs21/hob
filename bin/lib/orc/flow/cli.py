@@ -33,6 +33,7 @@ Subperintah:
   init [--detect]            tulis .orcflow/policy.yaml (deteksi), tidak menimpa
   plan [--scope S] [--json]  validasi workflow/<scope>.yaml (exit 2 bila ditolak)
   run [--scope S] [--fresh] [--allow-close] [--yes] [--max-steps N]
+      [--once|--step] [--timeout SECONDS]
                              loop: pilih bead -> order -> tunggu -> acceptance -> tutup/ask
   next [--as worker]         cetak SATU direktif untuk agen (jangan menebak)
   status [--audit]           ringkasan run; --audit melaporkan close tanpa acceptance
@@ -46,6 +47,8 @@ Prinsip:
   * satu run = satu repo = satu scope; lock mencegah dua orkestrator
   * tidak ada sleep/polling: tunggu lewat socket (select) dengan deadline
   * orcflow tidak pernah commit/push; ia mengekspor tracker di akhir
+  * run tanpa batas memang menunggu sampai deadline stall; untuk peran
+    dispatcher pakai --once (satu transisi) atau --step (alias eksplisit)
   * close hanya oleh pemilik wewenang di policy, selain itu `orcmail ask`
 
 Exit code:
@@ -94,7 +97,7 @@ def _split(argv: list[str]) -> tuple[dict[str, str], list[str]]:
             if "=" in name:
                 name, value = name.split("=", 1)
             elif index + 1 < len(argv) and not argv[index + 1].startswith("--") \
-                    and name in {"scope", "by", "note", "max-steps"}:
+                    and name in {"scope", "by", "note", "max-steps", "timeout"}:
                 value = argv[index + 1]
                 index += 1
             flags[name] = value
@@ -156,6 +159,9 @@ def _detect_policy(root: str) -> str:
         tracker = "file"
     lines = [f"project: {os.path.basename(os.path.abspath(root))}",
              "version: 1",
+             "# Mailbox tinggal di root project ini, bukan state/* milik repo bridge.",
+             "paths:",
+             '  mailbox: ".agents/mailbox"',
              "tracker:",
              f"  kind: {tracker}"]
     if tracker == "sbeads":
@@ -233,8 +239,23 @@ def _run(argv: list[str]) -> int:
         print("orcflow run: scope ini sudah punya orkestrator (lock)", file=sys.stderr)
         return 3
     sink = Sink(os.path.join(root, ".orcflow", f"{scope}.sock"))
+    engine.wait = sink  # the loop blocks on this; without it wait returns at once
     os.environ["ORCMAIL_EVENT_SINK"] = sink.path
-    limit = int(flags.get("max-steps", "200"))
+    mailbox = policy_mod.mailbox_root(root, engine.policy)
+    os.makedirs(mailbox, exist_ok=True)
+    sink_file = os.path.join(mailbox, f"{scope}.sink")
+    with open(sink_file, "w", encoding="utf-8") as handle:
+        handle.write(sink.path + "\n")
+    once = bool(flags.get("once") or flags.get("step"))
+    timeout = float(flags.get("timeout") or 0)
+    limit = 1 if once else int(flags.get("max-steps", "200"))
+    import signal
+
+    def _stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
     try:
         for _ in range(limit):
             action, payload = engine.plan_next()
@@ -242,6 +263,8 @@ def _run(argv: list[str]) -> int:
                 engine.apply(action, payload)
                 print(f"orcflow run: {action}")
                 return 0
+            if action == "wait" and timeout:
+                payload = dict(payload, deadline=timeout)
             if action in ("blocked", "gate"):
                 engine.apply(action, payload)
                 print(next_mod.directive(engine))
@@ -251,10 +274,18 @@ def _run(argv: list[str]) -> int:
                 print(f"dispatch {payload['bead']} -> {payload['role']}")
             elif action == "verify":
                 print(f"verify {payload['bead']}")
+            elif action == "wait":
+                print(f"wait deadline={int(payload.get('deadline') or 0)}s")
+            if once:
+                return 0
         print("orcflow run: batas langkah tercapai", file=sys.stderr)
         return 1
     finally:
         sink.close()
+        try:
+            os.unlink(sink_file)
+        except OSError:
+            pass
         state.unlock()
 
 

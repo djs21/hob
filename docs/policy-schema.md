@@ -17,6 +17,7 @@ Reference for every key in `.orcflow/policy.yaml` and `.orcflow/local.yaml`, inc
 |---|---|---|---|
 | `version` | `int` | `1` | Schema version |
 | `project` | `str` | `""` | Project scope/name |
+| `paths.mailbox` | `str` | `".agents/mailbox"` | Mailbox root relative to the project (not the bridge) |
 | `tracker.kind` | `str` | `"none"` | Tracker adapter (`none`, `sbeads`, or custom) |
 | `tracker.{ready,show,claim,close,block,export,db}` | `str` | Unset | Command templates / DB path |
 | `vcs.kind` | `str` | `"none"` | VCS adapter (`none`, `git`) |

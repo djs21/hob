@@ -37,6 +37,13 @@ def check(root: str, policy: dict[str, Any] | None = None) -> tuple[bool, list[s
     for name in tools_mod.names(required_only=True):
         if not _on_path(name):
             problems.append(f"tool wajib tidak ditemukan di PATH: {name}")
+    env_state = os.environ.get("ORCMAIL_STATE_DIR", "")
+    if env_state:
+        expected = policy_mod.mailbox_root(root, effective)
+        if os.path.abspath(env_state) != os.path.abspath(expected):
+            problems.append(
+                f"ORCMAIL_STATE_DIR ({env_state}) berbeda dengan paths.mailbox "
+                f"({expected}): penulis dan pembaca surat akan terpisah")
     block_problem = _agents_block(root)
     if block_problem:
         problems.append(block_problem)

@@ -248,6 +248,11 @@ gerbang, budget, placement. Tanpa berkas ini: **deny-all**.
 menaikkan wewenang.
 - `workflow/<scope>.yaml`: fase, bead, order template, acceptance, size.
 - `.orcflow/run-<scope>.json`: attempt, deadline, pemegang, approval.
+- `.agents/mailbox/<jenis>/<scope>/`: surat (inbox/outbox/archive/brief). Default
+  `paths.mailbox`; **bukan** `state/*` milik repo bridge.
+
+Untuk peran dispatcher terbatas, `orcflow run --once` mengirim satu transisi lalu
+keluar; `--timeout N` membatasi satu kali tunggu.
 
 Prinsip yang ditegakkan tes: `plan` menolak bead ganda, siklus, acceptance/order
 hilang, kunci asing, bead tak dikenal tracker; `run` memakai dua jam (stall

@@ -47,8 +47,11 @@ def mailbox_root(cwd: str = "") -> str:
         if parent == directory:
             break
         directory = parent
-    local = os.path.join(here, "state")
-    return local if os.path.isdir(local) else ""
+    for candidate in (".agents/mailbox", "state"):
+        local = os.path.join(here, candidate)
+        if os.path.isdir(local):
+            return local
+    return ""
 
 
 def _policy_mailbox(path: str) -> str:
@@ -57,10 +60,10 @@ def _policy_mailbox(path: str) -> str:
         with open(path, encoding="utf-8") as handle:
             data = yamlish.parse(handle.read())
     except (OSError, ValueError):
-        return "state"
+        return ".agents/mailbox"
     paths = data.get("paths") if isinstance(data, dict) else None
     value = (paths or {}).get("mailbox") if isinstance(paths, dict) else None
-    return str(value or "state")
+    return str(value or ".agents/mailbox")
 
 
 def _scoped(base: str, scope: str) -> str:

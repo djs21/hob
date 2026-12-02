@@ -35,7 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "wait": {"kind": "auto"},
     "gates": {"phases": [], "auto": False},
     "placement": {},
-    "paths": {"mailbox": "state"},
+    "paths": {"mailbox": ".agents/mailbox"},
     "budgets": {"S": "15m", "M": "60m", "L": "240m", "stall": "12m",
                 "max_extension": 2},
 }
@@ -101,7 +101,7 @@ def mailbox_root(root: str, policy: dict[str, Any]) -> str:
     A project is where the work happens; the bridge only carries messages. The
     path is relative to the project root unless the policy makes it absolute.
     """
-    relative = str((policy.get("paths") or {}).get("mailbox") or "state")
+    relative = str((policy.get("paths") or {}).get("mailbox") or ".agents/mailbox")
     return relative if os.path.isabs(relative) else os.path.join(root, relative)
 
 

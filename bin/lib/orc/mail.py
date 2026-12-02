@@ -55,13 +55,21 @@ def resolve_orc(client: Any, scope: str = "") -> str:
     return candidates[0]
 
 
-def emit_sink(path: str) -> None:
+def emit_sink(path: str, root: str = "", scope: str = "") -> None:
     """Tell a waiting orchestrator that a message is durably on disk.
 
-    Best effort on purpose: an absent or closed sink must never turn a delivered
-    report into a failed one. `orcflow` creates the socket and blocks on it.
+    The env var only exists in children of `orcflow run`; a worker in another
+    pane has it unset, so the run also leaves `<mailbox>/<scope>.sink` behind and
+    this function reads the socket path from there. Best effort on purpose: an
+    absent or closed sink must never turn a delivered report into a failed one.
     """
     target = os.environ.get("ORCMAIL_EVENT_SINK", "")
+    if not target and root and scope:
+        try:
+            with open(os.path.join(root, f"{scope}.sink"), encoding="utf-8") as handle:
+                target = handle.read().strip()
+        except OSError:
+            target = ""
     if not target:
         return
     from . import sink as sink_mod
@@ -81,7 +89,7 @@ def post(client: Any, root: str, kind: str, scope: str, subject: str, body: str,
         extra["bead"] = bead
     path = state.write_message(root, "inbox", scope, sender, from_name,
                                subject, body, extra=extra)
-    emit_sink(path)
+    emit_sink(path, root, scope)
     if no_notify:
         print(path)
         return 0

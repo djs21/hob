@@ -6,7 +6,14 @@ Documents the on-disk directory structure for `state/` (mailbox & board) and `.o
 
 ## Contract / Invariants
 
-- **Scoped directories**: When a scope is active, `orcmail` writes to `state/<kind>/<scope>/` and `state/board/<kind>/<scope>/`.
+- **Mailbox lives in the project root**: the default is `<project>/.agents/mailbox/`
+  (`paths.mailbox`), never the bridge's own `state/`. Agents work in the project;
+  the bridge only carries messages.
+- **Resolution order** (`state.mailbox_root`): `ORCMAIL_STATE_DIR` → nearest
+  `.orcflow/policy.yaml` `paths.mailbox` → `<cwd>/.agents/mailbox` → `<cwd>/state`
+  (legacy) → the bridge's state directory.
+- **Scoped directories**: when a scope is active, `orcmail` writes to
+  `<mailbox>/<kind>/<scope>/` and `<mailbox>/board/<kind>/<scope>/`.
 - **Legacy fallback**: `kind_dirs` and `board_dirs` search the scoped directory first, then fall back to the flat `state/<kind>/` directory so older mail is never lost.
 - **Git tracking**: Only `state/*/.gitkeep` is tracked; all runtime files under `state/**` are gitignored.
 
@@ -14,14 +21,17 @@ Documents the on-disk directory structure for `state/` (mailbox & board) and `.o
 
 | Path | Default / Scope | Tracked in Git |
 |---|---|---|
-| `state/inbox/<scope>/` | Runtime reports/asks | No (`.gitkeep` only) |
-| `state/outbox/<scope>/` | Runtime orders | No (`.gitkeep` only) |
-| `state/archive/<scope>/` | Acked messages | No (`.gitkeep` only) |
-| `state/brief/<scope>/` | Agent briefs | No (`.gitkeep` only) |
-| `state/board/{active,archive}/<scope>/` | Active/archived board rows | No |
+| `.agents/mailbox/inbox/<scope>/` | Reports/asks (default `paths.mailbox`) | No |
+| `.agents/mailbox/outbox/<scope>/` | Orders | No |
+| `.agents/mailbox/archive/<scope>/` | Acked messages | No |
+| `.agents/mailbox/brief/<scope>/` | Agent briefs | No |
+| `.agents/mailbox/board/{active,archive}/<scope>/` | Board rows | No |
+| `state/inbox/…` | Legacy layout, still read | No (`.gitkeep` only) |
 | `.orcflow/policy.yaml` | Committed repo policy | Yes |
 | `.orcflow/local.yaml` | Local overrides (`LOCAL_ALLOWED`) | Optional / local |
-| `.orcflow/run-<scope>.json` | `orcflow` run state | Runtime |
+| `.orcflow/run-<scope>.json` | `orcflow` run state (cursor, attempt, approval) | Runtime |
+| `.orcflow/<scope>.sink` | Socket path for `orcflow run` events | Runtime |
+| `.orcflow/<scope>.lock` | One orchestrator per scope | Runtime |
 
 ## Minimal Example
 
